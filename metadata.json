@@ -1,0 +1,6 @@
+{
+  "name": "VideoSync Studio — Tải, Đổi Tên Video & Viết Content Hàng Loạt",
+  "description": "Công cụ tự động chuẩn hóa tên thí sinh, tải video trực tiếp từ YouTube, TikTok, Facebook, Google Drive không qua web trung gian và tạo bài đăng hàng loạt.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

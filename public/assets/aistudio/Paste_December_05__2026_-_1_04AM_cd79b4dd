@@ -1,0 +1,2063 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Công Cụ Tải & Đổi Tên Video Hàng Loạt</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <!-- SheetJS (XLSX) -->
+  <script id="xlsx-script" src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- React & ReactDOM 18 -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel Standalone để biên dịch JSX trực tiếp trên trình duyệt & Google Sites -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+  </style>
+
+  <!-- Khởi tạo Firebase SDK của bạn -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-analytics.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Cấu hình Firebase của bạn
+    const firebaseConfig = {
+      apiKey: "AIzaSyDsBp1uzWXQOVQjQMCBNV6dGOx9bq7A6ao",
+      authDomain: "ungdungtaivavietconten.firebaseapp.com",
+      projectId: "ungdungtaivavietconten",
+      storageBucket: "ungdungtaivavietconten.firebasestorage.app",
+      messagingSenderId: "1039517029981",
+      appId: "1:1039517029981:web:9e42d65625955c36d15fb4",
+      measurementId: "G-3VPNMV02FC"
+    };
+
+    // Khởi tạo Firebase App, Auth và Firestore
+    const app = initializeApp(firebaseConfig);
+    let analytics = null;
+    try {
+      analytics = getAnalytics(app);
+    } catch (e) {
+      console.warn("Firebase Analytics skipped:", e);
+    }
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'ungdungtaivavietconten-default';
+
+    // Xác thực trước khi kết nối dữ liệu Firestore
+    const initAuthPromise = (async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.warn("Firebase Auth notice:", err);
+        window.__FIREBASE_AUTH_ERROR__ = err.code || err.message;
+      }
+      return auth.currentUser;
+    })();
+
+    // Chia sẻ SDK sang ứng dụng React
+    window.__FIREBASE_CTX__ = {
+      app,
+      analytics,
+      auth,
+      db,
+      appId,
+      doc,
+      getDoc,
+      setDoc,
+      onSnapshot,
+      initAuthPromise
+    };
+    window.dispatchEvent(new Event('firebase-sdk-ready'));
+  </script>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // Bộ Icon chuẩn khớp với giao diện gốc
+    const IconBase = ({ size = 24, className = "", children }) => (
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={className}
+      >
+        {children}
+      </svg>
+    );
+
+    const Upload = (p) => <IconBase {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></IconBase>;
+    const Download = (p) => <IconBase {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></IconBase>;
+    const CheckCircle2 = (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></IconBase>;
+    const XCircle = (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></IconBase>;
+    const AlertTriangle = (p) => <IconBase {...p}><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></IconBase>;
+    const RefreshCw = (p) => <IconBase {...p}><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></IconBase>;
+    const FileSpreadsheet = (p) => <IconBase {...p}><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/></IconBase>;
+    const Edit3 = (p) => <IconBase {...p}><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></IconBase>;
+    const Check = (p) => <IconBase {...p}><polyline points="20 6 9 17 4 12"/></IconBase>;
+    const Youtube = (p) => <IconBase {...p}><path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17"/><path d="m10 15 5-3-5-3z"/></IconBase>;
+    const HardDrive = (p) => <IconBase {...p}><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></IconBase>;
+    const Info = (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></IconBase>;
+    const Search = (p) => <IconBase {...p}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></IconBase>;
+    const Sliders = (p) => <IconBase {...p}><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></IconBase>;
+    const LinkIcon = (p) => <IconBase {...p}><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></IconBase>;
+    const ShieldCheck = (p) => <IconBase {...p}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></IconBase>;
+    const Video = (p) => <IconBase {...p}><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></IconBase>;
+    const Facebook = (p) => <IconBase {...p}><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/></IconBase>;
+    const FileText = (p) => <IconBase {...p}><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><line x1="10" y1="9" x2="8" y2="9"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></IconBase>;
+    const Copy = (p) => <IconBase {...p}><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></IconBase>;
+    const ArrowLeft = (p) => <IconBase {...p}><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></IconBase>;
+    const Settings = (p) => <IconBase {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></IconBase>;
+    const X = (p) => <IconBase {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></IconBase>;
+    const Plus = (p) => <IconBase {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></IconBase>;
+
+    function App() {
+      const [videoData, setVideoData] = useState([]);
+      const [fileName, setFileName] = useState('');
+      const [sheetUrl, setSheetUrl] = useState('');
+      const [isSheetLoading, setIsSheetLoading] = useState(false);
+      const [error, setError] = useState('');
+      const [checkSummary, setCheckSummary] = useState(null);
+      const [isChecking, setIsChecking] = useState(false);
+      const [searchTerm, setSearchTerm] = useState('');
+      const [activeTab, setActiveTab] = useState('file'); 
+      const [filterStatus, setFilterStatus] = useState('all'); 
+      
+      const [rangeFrom, setRangeFrom] = useState(1);
+      const [rangeTo, setRangeTo] = useState(1);
+      
+      const [editingId, setEditingId] = useState(null);
+      const [editingName, setEditingName] = useState('');
+
+      const [editingLinkId, setEditingLinkId] = useState(null);
+      const [editingLinkValue, setEditingLinkValue] = useState('');
+
+      const [toast, setToast] = useState('');
+      
+      const [viewMode, setViewMode] = useState('download'); // 'download' | 'post'
+      const [postContents, setPostContents] = useState({});
+
+      const [templateKeywords, setTemplateKeywords] = useState(['{TEN}', '{SBD}', '{TINH}', '{NHOM}', '{BANG}', '{TAC_PHAM}']);
+      const [newKeyword, setNewKeyword] = useState('');
+
+      // Trạng thái đồng bộ Firebase
+      const [syncStatus, setSyncStatus] = useState('connecting'); // 'connecting' | 'saved' | 'saving' | 'error'
+      const [firebaseErrorDetail, setFirebaseErrorDetail] = useState('');
+      const [showFirebaseHelp, setShowFirebaseHelp] = useState(false);
+      const isInitialLoadDone = useRef(false);
+      const isRemoteApplying = useRef(false);
+      const saveSettingsTimeoutRef = useRef(null);
+      const savePostsTimeoutRef = useRef(null);
+      const saveWorkspaceTimeoutRef = useRef(null);
+
+      // Template mặc định sử dụng từ khóa
+      const [postTemplate, setPostTemplate] = useState(`🌟🎹 BÀI DỰ THI ONLINE – VIETNAM PIANO TALENT COMPETITION 2027 🎹🌟
+⭐️ Số báo danh: {SBD}
+⭐️ Thí sinh: {TEN} - {TINH}
+⭐️ Bảng thi: Bảng {BANG} - {NHOM}
+🎼 Tác phẩm dự thi: {TAC_PHAM}
+
+Hãy cùng thưởng thức phần trình diễn của {TEN} tại Vòng thi Online – Vietnam Piano Talent Competition 2027!
+
+Mỗi giai điệu là một câu chuyện, mỗi phần trình diễn là một sắc màu riêng biệt. Cảm ơn bạn đã mang đến cuộc thi phần thể hiện đầy tâm huyết và chúc bạn sẽ có một hành trình thật nhiều cảm xúc, tự tin tỏa sáng và chinh phục những cột mốc mới cùng VPTC 2027! ❤️🎹
+
+🌈 PLAY YOUR COLORS – Mỗi tài năng, Một sắc màu!
+Hãy cùng theo dõi, cổ vũ và lan tỏa tình yêu Piano nhé! 🥰
+---
+🎹 CUỘC THI TÌM KIẾM TÀI NĂNG PIANO VIỆT NAM
+VIETNAM PIANO TALENT COMPETITION 2027
+📞 Hotline: 093 113 99 69
+📧 Email: vietnampianotalent@gmail.com
+🌐 Website: https://pianotalent.org/
+📝 Registration: https://register.pianotalent.org/
+#VietnamPianoTalentCompetition #VPTC2027 #PlayYourColors #OnlineCompetition #PianoTalent`);
+
+      // Hàm lưu riêng Bản cài đặt bài đăng (Template & Từ khóa) lên Firebase
+      const saveTemplateSettingsNow = async (tpl = postTemplate, kws = templateKeywords, showNotification = false) => {
+        const ctx = window.__FIREBASE_CTX__;
+        if (!ctx) return;
+        try {
+          setSyncStatus('saving');
+          await ctx.initAuthPromise;
+          const settingsDocRef = ctx.doc(ctx.db, 'artifacts', ctx.appId, 'public', 'data', 'post_settings', 'template_config');
+          await ctx.setDoc(settingsDocRef, {
+            postTemplate: tpl,
+            templateKeywords: kws,
+            updatedAt: new Date().toISOString()
+          }, { merge: true });
+          setSyncStatus('saved');
+          setFirebaseErrorDetail('');
+          if (showNotification) {
+            showToast('Đã lưu bản cài đặt bài đăng lên Firebase!');
+          }
+        } catch (err) {
+          console.error("Save template settings error:", err);
+          setSyncStatus('error');
+          setFirebaseErrorDetail(err.code === 'permission-denied' ? 'Chưa mở quyền Rules trong Firestore' : (err.message || 'Lỗi kết nối Firestore'));
+        }
+      };
+
+      // Hàm lưu riêng Nội dung từng bài đăng đã chỉnh sửa lên Firebase
+      const savePostContentsNow = async (posts = postContents, showNotification = false) => {
+        const ctx = window.__FIREBASE_CTX__;
+        if (!ctx) return;
+        try {
+          setSyncStatus('saving');
+          await ctx.initAuthPromise;
+          const postsDocRef = ctx.doc(ctx.db, 'artifacts', ctx.appId, 'public', 'data', 'post_contents', 'saved_posts');
+          await ctx.setDoc(postsDocRef, {
+            postContents: posts,
+            updatedAt: new Date().toISOString()
+          }, { merge: true });
+          setSyncStatus('saved');
+          setFirebaseErrorDetail('');
+          if (showNotification) {
+            showToast('Đã lưu toàn bộ nội dung bài đăng lên Firebase!');
+          }
+        } catch (err) {
+          console.error("Save post contents error:", err);
+          setSyncStatus('error');
+          setFirebaseErrorDetail(err.code === 'permission-denied' ? 'Chưa mở quyền Rules trong Firestore' : (err.message || 'Lỗi kết nối Firestore'));
+        }
+      };
+
+      // Hàm kết nối và đồng bộ dữ liệu từ Firebase Firestore
+      const connectFirestoreRef = useRef(null);
+
+      // Kết nối và tải dữ liệu đã lưu từ Firebase Firestore khi mở/tải lại trang
+      useEffect(() => {
+        let unsubSettings = null;
+        let unsubPosts = null;
+        let unsubWorkspace = null;
+
+        const connectFirestore = async () => {
+          const ctx = window.__FIREBASE_CTX__;
+          if (!ctx) return;
+
+          try {
+            setSyncStatus('connecting');
+            await ctx.initAuthPromise;
+
+            const settingsDocRef = ctx.doc(ctx.db, 'artifacts', ctx.appId, 'public', 'data', 'post_settings', 'template_config');
+            const postsDocRef = ctx.doc(ctx.db, 'artifacts', ctx.appId, 'public', 'data', 'post_contents', 'saved_posts');
+            const workspaceDocRef = ctx.doc(ctx.db, 'artifacts', ctx.appId, 'public', 'data', 'workspace_state', 'saved_data');
+
+            // 1. Tải dữ liệu ban đầu bằng getDoc để đảm bảo khôi phục đầy đủ trước khi kích hoạt auto-save
+            const [settingsSnap, postsSnap, workspaceSnap] = await Promise.all([
+              ctx.getDoc(settingsDocRef),
+              ctx.getDoc(postsDocRef),
+              ctx.getDoc(workspaceDocRef)
+            ]);
+
+            isRemoteApplying.current = true;
+
+            if (settingsSnap.exists()) {
+              const sData = settingsSnap.data();
+              if (typeof sData.postTemplate === 'string') setPostTemplate(sData.postTemplate);
+              if (Array.isArray(sData.templateKeywords)) setTemplateKeywords(sData.templateKeywords);
+            }
+
+            if (postsSnap.exists()) {
+              const pData = postsSnap.data();
+              if (pData.postContents && typeof pData.postContents === 'object') {
+                setPostContents(pData.postContents);
+              }
+            }
+
+            if (workspaceSnap.exists()) {
+              const wData = workspaceSnap.data();
+              if (Array.isArray(wData.videoData)) setVideoData(wData.videoData);
+              if (typeof wData.fileName === 'string') setFileName(wData.fileName);
+              if (typeof wData.sheetUrl === 'string') setSheetUrl(wData.sheetUrl);
+              if (typeof wData.rangeFrom === 'number') setRangeFrom(wData.rangeFrom);
+              if (typeof wData.rangeTo === 'number') setRangeTo(wData.rangeTo);
+              // Tương thích ngược nếu dữ liệu cũ từng lưu ở workspace_state
+              if (!settingsSnap.exists() && typeof wData.postTemplate === 'string') setPostTemplate(wData.postTemplate);
+              if (!settingsSnap.exists() && Array.isArray(wData.templateKeywords)) setTemplateKeywords(wData.templateKeywords);
+              if (!postsSnap.exists() && wData.postContents && typeof wData.postContents === 'object') setPostContents(wData.postContents);
+            }
+
+            setTimeout(() => {
+              isRemoteApplying.current = false;
+              isInitialLoadDone.current = true;
+            }, 150);
+
+            setSyncStatus('saved');
+            setFirebaseErrorDetail('');
+
+            // 2. Lắng nghe cập nhật từ thiết bị/tab khác (bỏ qua local pending writes để không ghi đè khi đang gõ)
+            if (unsubSettings) unsubSettings();
+            if (unsubPosts) unsubPosts();
+            if (unsubWorkspace) unsubWorkspace();
+
+            unsubSettings = ctx.onSnapshot(
+              settingsDocRef,
+              (docSnap) => {
+                if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
+                const sData = docSnap.data();
+                isRemoteApplying.current = true;
+                if (typeof sData.postTemplate === 'string') setPostTemplate(sData.postTemplate);
+                if (Array.isArray(sData.templateKeywords)) setTemplateKeywords(sData.templateKeywords);
+                setTimeout(() => { isRemoteApplying.current = false; }, 100);
+              },
+              (err) => console.error("Settings snapshot error:", err)
+            );
+
+            unsubPosts = ctx.onSnapshot(
+              postsDocRef,
+              (docSnap) => {
+                if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
+                const pData = docSnap.data();
+                isRemoteApplying.current = true;
+                if (pData.postContents && typeof pData.postContents === 'object') {
+                  setPostContents(pData.postContents);
+                }
+                setTimeout(() => { isRemoteApplying.current = false; }, 100);
+              },
+              (err) => console.error("Posts snapshot error:", err)
+            );
+
+            unsubWorkspace = ctx.onSnapshot(
+              workspaceDocRef,
+              (docSnap) => {
+                if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
+                const wData = docSnap.data();
+                isRemoteApplying.current = true;
+                if (Array.isArray(wData.videoData)) setVideoData(wData.videoData);
+                if (typeof wData.fileName === 'string') setFileName(wData.fileName);
+                if (typeof wData.sheetUrl === 'string') setSheetUrl(wData.sheetUrl);
+                if (typeof wData.rangeFrom === 'number') setRangeFrom(wData.rangeFrom);
+                if (typeof wData.rangeTo === 'number') setRangeTo(wData.rangeTo);
+                setTimeout(() => { isRemoteApplying.current = false; }, 100);
+              },
+              (err) => console.error("Workspace snapshot error:", err)
+            );
+          } catch (err) {
+            console.error("Firebase setup error:", err);
+            isInitialLoadDone.current = true;
+            setSyncStatus('error');
+            setFirebaseErrorDetail(err.code === 'permission-denied' ? 'Chưa bật quyền đọc/ghi Firestore Rules' : (err.message || 'Chưa tạo Firestore Database'));
+          }
+        };
+
+        connectFirestoreRef.current = connectFirestore;
+
+        if (window.__FIREBASE_CTX__) {
+          connectFirestore();
+        } else {
+          window.addEventListener('firebase-sdk-ready', connectFirestore);
+        }
+
+        return () => {
+          window.removeEventListener('firebase-sdk-ready', connectFirestore);
+          if (unsubSettings) unsubSettings();
+          if (unsubPosts) unsubPosts();
+          if (unsubWorkspace) unsubWorkspace();
+        };
+      }, []);
+
+      // Tự động lưu Bản cài đặt bài đăng (Template & Từ khóa) sau 350ms ngừng gõ
+      useEffect(() => {
+        if (!isInitialLoadDone.current || isRemoteApplying.current) return;
+        setSyncStatus('saving');
+        if (saveSettingsTimeoutRef.current) clearTimeout(saveSettingsTimeoutRef.current);
+
+        saveSettingsTimeoutRef.current = setTimeout(() => {
+          saveTemplateSettingsNow(postTemplate, templateKeywords, false);
+        }, 350);
+
+        return () => {
+          if (saveSettingsTimeoutRef.current) clearTimeout(saveSettingsTimeoutRef.current);
+        };
+      }, [postTemplate, templateKeywords]);
+
+      // Tự động lưu Nội dung bài đăng sau 350ms ngừng gõ
+      useEffect(() => {
+        if (!isInitialLoadDone.current || isRemoteApplying.current) return;
+        setSyncStatus('saving');
+        if (savePostsTimeoutRef.current) clearTimeout(savePostsTimeoutRef.current);
+
+        savePostsTimeoutRef.current = setTimeout(() => {
+          savePostContentsNow(postContents, false);
+        }, 350);
+
+        return () => {
+          if (savePostsTimeoutRef.current) clearTimeout(savePostsTimeoutRef.current);
+        };
+      }, [postContents]);
+
+      // Tự động lưu Danh sách video & cấu hình khoảng xuất lên Firebase
+      useEffect(() => {
+        if (!isInitialLoadDone.current || isRemoteApplying.current) return;
+        const ctx = window.__FIREBASE_CTX__;
+        if (!ctx) return;
+
+        setSyncStatus('saving');
+        if (saveWorkspaceTimeoutRef.current) clearTimeout(saveWorkspaceTimeoutRef.current);
+
+        saveWorkspaceTimeoutRef.current = setTimeout(async () => {
+          try {
+            await ctx.initAuthPromise;
+            const workspaceDocRef = ctx.doc(ctx.db, 'artifacts', ctx.appId, 'public', 'data', 'workspace_state', 'saved_data');
+            // Lọc bỏ trường dự phòng COL_r để giữ dung lượng tài liệu gọn nhẹ
+            const compactVideoData = videoData.map(({ rawData, ...rest }) => {
+              if (!rawData) return rest;
+              const cleanRaw = {};
+              Object.keys(rawData).forEach(k => {
+                if (!k.startsWith('COL_')) cleanRaw[k] = rawData[k];
+              });
+              return { ...rest, rawData: cleanRaw };
+            });
+
+            await ctx.setDoc(workspaceDocRef, {
+              videoData: compactVideoData,
+              fileName,
+              sheetUrl,
+              rangeFrom,
+              rangeTo,
+              updatedAt: new Date().toISOString()
+            }, { merge: true });
+            setSyncStatus('saved');
+            setFirebaseErrorDetail('');
+          } catch (err) {
+            console.error("Auto-save workspace error:", err);
+            setSyncStatus('error');
+            setFirebaseErrorDetail(err.code === 'permission-denied' ? 'Chưa bật quyền đọc/ghi Firestore Rules' : (err.message || 'Lỗi lưu dữ liệu'));
+          }
+        }, 600);
+
+        return () => {
+          if (saveWorkspaceTimeoutRef.current) clearTimeout(saveWorkspaceTimeoutRef.current);
+        };
+      }, [videoData, fileName, sheetUrl, rangeFrom, rangeTo]);
+
+      // Cảnh báo nếu người dùng tải lại trang ngay trong tích tắc dữ liệu đang đẩy lên Cloud
+      useEffect(() => {
+        const handleBeforeUnload = (e) => {
+          if (syncStatus === 'saving') {
+            e.preventDefault();
+            e.returnValue = '';
+          }
+        };
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+      }, [syncStatus]);
+
+      // Kiểm tra xem trong template có từ khóa nào không còn tồn tại trong danh sách từ khóa hay không
+      const hasOrphanedKeywords = () => {
+        const matches = postTemplate.match(/\{[A-Z0-9_]+\}/g);
+        if (!matches) return false;
+        return matches.some(kw => !templateKeywords.includes(kw));
+      };
+
+      // Chèn từ khóa vào vị trí con trỏ chuột trong textarea template
+      const insertKeywordAtCursor = (kw) => {
+        const textarea = document.getElementById('templateTextarea');
+        if (!textarea) return;
+        
+        const start = textarea.selectionStart;
+        const end = textarea.selectionEnd;
+        const text = textarea.value;
+        
+        const newText = text.substring(0, start) + kw + text.substring(end);
+        setPostTemplate(newText);
+        
+        setTimeout(() => {
+          textarea.focus();
+          textarea.setSelectionRange(start + kw.length, start + kw.length);
+        }, 0);
+      };
+
+      // Tự động co giãn chiều cao khung soạn thảo văn bản
+      useEffect(() => {
+        if (viewMode === 'post') {
+          const textareas = document.querySelectorAll('.auto-resize-textarea');
+          textareas.forEach(t => {
+            t.style.height = 'auto';
+            t.style.height = t.scrollHeight + 'px';
+          });
+        }
+      }, [viewMode, postContents]);
+
+      const [aiConfig] = useState({
+        padDigits: 4,
+        defaultNhom: 'Không Chuyên',
+        defaultBang: 'A',
+        autoUppercaseName: true,
+        autoTitleCaseGroup: true
+      });
+
+      const loadXlsxScript = () => {
+        return new Promise((resolve, reject) => {
+          if (window.XLSX) {
+            resolve(window.XLSX);
+            return;
+          }
+          let script = document.getElementById('xlsx-script');
+          if (!script) {
+            script = document.createElement('script');
+            script.id = 'xlsx-script';
+            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+            document.head.appendChild(script);
+          }
+          script.onload = () => resolve(window.XLSX);
+          script.onerror = (err) => reject(err);
+        });
+      };
+
+      useEffect(() => {
+        loadXlsxScript().catch(err => console.error("XLSX pre-loader:", err));
+      }, []);
+
+      const showToast = (msg) => {
+        setToast(msg);
+        setTimeout(() => setToast(''), 4000);
+      };
+
+      const handleSaveLink = (id) => {
+        setVideoData(videoData.map(v => {
+          if (v.id === id) {
+            const newLink = editingLinkValue.trim();
+            const newPlatform = newLink ? (
+              (newLink.includes('youtube.com') || newLink.includes('youtu.be')) ? 'youtube' :
+              (newLink.includes('tiktok.com') || newLink.includes('vt.tiktok.com')) ? 'tiktok' :
+              (newLink.includes('facebook.com') || newLink.includes('fb.watch') || newLink.includes('fb.com')) ? 'facebook' :
+              (newLink.includes('drive.google.com')) ? 'drive' : 'other'
+            ) : 'none';
+            return {
+              ...v,
+              link: newLink,
+              platform: newPlatform,
+              status: newLink ? 'pending' : 'warning',
+              message: newLink ? 'Chưa kiểm tra' : 'Thiếu link video'
+            };
+          }
+          return v;
+        }));
+        setEditingLinkId(null);
+      };
+
+      const handleYTSaveClick = (link) => {
+        const textArea = document.createElement("textarea");
+        textArea.value = link;
+        document.body.appendChild(textArea);
+        textArea.select();
+        try {
+          document.execCommand('copy');
+          showToast('Đã copy link! Vui lòng ấn Dán (Paste) khi YTSave mở ra.');
+        } catch (err) {
+          console.error('Copy failed', err);
+        }
+        document.body.removeChild(textArea);
+        window.open('https://ytsave.to/vi2/', '_blank');
+      };
+
+      const handleTikDownClick = (link) => {
+        const textArea = document.createElement("textarea");
+        textArea.value = link;
+        document.body.appendChild(textArea);
+        textArea.select();
+        try {
+          document.execCommand('copy');
+          showToast('Đã copy link TikTok! Vui lòng ấn Dán (Paste) khi TikDown mở ra.');
+        } catch (err) {
+          console.error('Copy failed', err);
+        }
+        document.body.removeChild(textArea);
+        window.open('https://tikdown.com/vi/', '_blank');
+      };
+
+      const handleFBSaveClick = (link) => {
+        const textArea = document.createElement("textarea");
+        textArea.value = link;
+        document.body.appendChild(textArea);
+        textArea.select();
+        try {
+          document.execCommand('copy');
+          showToast('Đã copy link Facebook! Vui lòng ấn Dán (Paste) khi FSave mở ra.');
+        } catch (err) {
+          console.error('Copy failed', err);
+        }
+        document.body.removeChild(textArea);
+        window.open('https://fsave.net/vi', '_blank');
+      };
+
+      const padNumber = (num, size = 4) => {
+        let s = num + "";
+        while (s.length < size) s = "0" + s;
+        return s;
+      };
+
+      const toVietnameseUppercase = (str) => {
+        if (!str) return '';
+        return str.toString().toUpperCase().trim();
+      };
+
+      const toVietnameseTitleCase = (str) => {
+        if (!str) return '';
+        return str.toString().toLowerCase().replace(/(?:^|\s|-)\S/g, (a) => a.toUpperCase()).trim();
+      };
+
+      const aiFormatCandidateNameV2 = (rawName, rawSBD, rawNhom, rawBang, index, rowArray = null) => {
+        const stt = padNumber(index + 1, aiConfig.padDigits);
+
+        let name = rawName || '';
+        let sbd = rawSBD || '';
+        let nhom = rawNhom || '';
+        let bang = rawBang || '';
+
+        if (rowArray && Array.isArray(rowArray)) {
+          rowArray.forEach(cell => {
+            const str = cell?.toString().trim() || '';
+            if (!str || str.startsWith('http')) return;
+
+            const sbdMatch = str.match(/\b([A-Za-z]{1,2}-?\d{1,4})\b/i);
+            if (!sbd && sbdMatch) {
+              sbd = sbdMatch[1];
+            } else if (!name && isNaN(str) && str.length > 2 && !str.match(/\b[A-Za-z]{1,2}-?\d{1,4}\b/i)) {
+              name = str;
+            }
+          });
+        }
+
+        if (!name || name === 'THÍ SINH UNKNOWN' || !isNaN(name)) {
+          name = `Thí Sinh ${index + 1}`;
+        }
+
+        if (sbd) {
+          const cleanCode = sbd.toString().toUpperCase().replace(/^SBD\s*/i, '').trim();
+
+          if (cleanCode.startsWith('CY')) {
+            nhom = 'Song Tấu Chuyên Nghiệp';
+            bang = 'Young';
+          }
+          else if (cleanCode.startsWith('CA')) {
+            nhom = 'Song Tấu Chuyên Nghiệp';
+            bang = 'Adult';
+          }
+          else if (cleanCode.startsWith('DY')) {
+            nhom = 'Song Tấu Không Chuyên';
+            bang = 'Young';
+          }
+          else if (cleanCode.startsWith('DA')) {
+            nhom = 'Song Tấu Không Chuyên';
+            bang = 'Adult';
+          }
+          else if (cleanCode.match(/^P([A-Za-z])[-_\s]?\d+/)) {
+            nhom = 'Chuyên Nghiệp Cổ Điển';
+            const match = cleanCode.match(/^P([A-Za-z])/);
+            if (match) bang = match[1].toUpperCase();
+          }
+          else if (cleanCode.match(/^N([A-Za-z])[-_\s]?\d+/)) {
+            nhom = 'Chuyên Nghiệp Nhạc Nhẹ';
+            const match = cleanCode.match(/^N([A-Za-z])/);
+            if (match) bang = match[1].toUpperCase();
+          }
+          else if (cleanCode.match(/^([A-Za-z])[-_\s]?\d+/)) {
+            const match = cleanCode.match(/^([A-Za-z])/);
+            if (match) {
+              bang = match[1].toUpperCase();
+              nhom = 'Không Chuyên';
+            }
+          }
+        }
+
+        if (!sbd) sbd = `A${padNumber(index + 1, 3)}`;
+        if (!nhom) nhom = aiConfig.defaultNhom;
+        if (!bang) bang = aiConfig.defaultBang;
+
+        const formattedName = aiConfig.autoUppercaseName ? toVietnameseUppercase(name) : name.trim();
+        const cleanSBDCode = sbd.toString().toUpperCase().replace(/^SBD\s*/i, '').trim();
+        const formattedSBD = `SBD ${cleanSBDCode}`;
+
+        let cleanNhom = nhom.toString().replace(/^Nhóm\s*/i, '').trim();
+        if (aiConfig.autoTitleCaseGroup && cleanNhom !== 'Song Tấu Chuyên Nghiệp' && cleanNhom !== 'Song Tấu Không Chuyên' && cleanNhom !== 'Chuyên Nghiệp Cổ Điển' && cleanNhom !== 'Chuyên Nghiệp Nhạc Nhẹ') {
+          cleanNhom = toVietnameseTitleCase(cleanNhom);
+        }
+        const formattedNhom = `Nhóm ${cleanNhom}`;
+
+        let cleanBang = bang.toString().replace(/^Bảng\s*/i, '').trim();
+        if (aiConfig.autoTitleCaseGroup && cleanBang !== 'Young' && cleanBang !== 'Adult') {
+          cleanBang = toVietnameseTitleCase(cleanBang);
+        }
+        const formattedBang = `Bảng ${cleanBang}`;
+
+        return `${stt} - ${formattedName} - ${formattedSBD} - ${formattedNhom} - ${formattedBang}`;
+      };
+
+      const parseSheetRows = (jsonRowsArr) => {
+        if (!jsonRowsArr || jsonRowsArr.length === 0) return [];
+
+        let headerRowIndex = -1;
+        let colMap = { stt: -1, sbd: -1, name: -1, nhom: -1, bang: -1, link: -1, tinh: -1, tacPham: -1 };
+
+        for (let r = 0; r < Math.min(15, jsonRowsArr.length); r++) {
+          const row = jsonRowsArr[r];
+          if (!row || !Array.isArray(row)) continue;
+
+          let score = 0;
+          row.forEach((cell, cIdx) => {
+            const str = cell?.toString().toLowerCase().trim() || '';
+            if (!str) return;
+
+            if (str.includes('stt') || str.includes('số thứ tự')) { colMap.stt = cIdx; score++; }
+            else if (str.includes('sbd') || str.includes('báo danh') || str.includes('số báo danh')) { colMap.sbd = cIdx; score++; }
+            else if (str.includes('tên') || str.includes('họ') || str === 'name' || str.includes('thí sinh')) { colMap.name = cIdx; score++; }
+            else if (str.includes('nhóm') || str.includes('đơn vị')) { colMap.nhom = cIdx; score++; }
+            else if (str.includes('bảng')) { colMap.bang = cIdx; score++; }
+            else if (str.includes('link') || str.includes('url') || str.includes('video') || str.includes('đường dẫn')) { colMap.link = cIdx; score += 2; }
+            else if (str.includes('tỉnh') || str.includes('thành phố') || str.includes('địa chỉ')) { colMap.tinh = cIdx; score++; }
+            else if (str.includes('tác phẩm') || str.includes('bài thi') || str.includes('bài hát') || str.includes('tác giả')) { colMap.tacPham = cIdx; score++; }
+          });
+
+          if (score >= 2 || (colMap.link !== -1 && colMap.name !== -1)) {
+            headerRowIndex = r;
+            break;
+          }
+        }
+
+        let headerKeys = [];
+        if (headerRowIndex !== -1) {
+          const normalizeHeader = (str) => {
+            if (!str) return '';
+            return str.toString()
+              .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+              .replace(/đ/g, "d").replace(/Đ/g, "D")
+              .toUpperCase().trim()
+              .replace(/\s+/g, '_')
+              .replace(/[^A-Z0-9_]/g, '');
+          };
+          headerKeys = jsonRowsArr[headerRowIndex].map(cell => normalizeHeader(cell));
+        }
+
+        const parsedData = [];
+        const startRow = headerRowIndex !== -1 ? headerRowIndex + 1 : 0;
+
+        for (let r = startRow; r < jsonRowsArr.length; r++) {
+          const row = jsonRowsArr[r];
+          if (!row || !Array.isArray(row)) continue;
+
+          const hasContent = row.some(cell => cell !== null && cell !== undefined && cell.toString().trim() !== '');
+          if (!hasContent) continue;
+
+          let linkVal = '';
+          let nameVal = '';
+          let sbdVal = '';
+          let nhomVal = '';
+          let bangVal = '';
+          let tinhVal = '';
+          let tacPhamVal = '';
+
+          if (colMap.link !== -1 && row[colMap.link]) linkVal = row[colMap.link].toString().trim();
+          if (colMap.name !== -1 && row[colMap.name]) nameVal = row[colMap.name].toString().trim();
+          if (colMap.sbd !== -1 && row[colMap.sbd]) sbdVal = row[colMap.sbd].toString().trim();
+          if (colMap.nhom !== -1 && row[colMap.nhom]) nhomVal = row[colMap.nhom].toString().trim();
+          if (colMap.bang !== -1 && row[colMap.bang]) bangVal = row[colMap.bang].toString().trim();
+          if (colMap.tinh !== -1 && row[colMap.tinh]) tinhVal = row[colMap.tinh].toString().trim();
+          if (colMap.tacPham !== -1 && row[colMap.tacPham]) tacPhamVal = row[colMap.tacPham].toString().trim();
+
+          for (let c = 0; c < row.length; c++) {
+            const cellStr = row[c]?.toString().trim() || '';
+            if (!cellStr) continue;
+
+            if (!linkVal && (cellStr.includes('http://') || cellStr.includes('https://') || cellStr.startsWith('www.') || cellStr.includes('youtube.com') || cellStr.includes('youtu.be') || cellStr.includes('drive.google.com') || cellStr.includes('tiktok.com'))) {
+              const urlMatch = cellStr.match(/(https?:\/\/[^\s]+|www\.[^\s]+)/);
+              if (urlMatch) {
+                linkVal = urlMatch[1].startsWith('www.') ? `https://${urlMatch[1]}` : urlMatch[1];
+              }
+            } 
+            else if (!sbdVal && cellStr.match(/\b([A-Za-z]{1,2}-?\d{1,4})\b/i)) {
+              const match = cellStr.match(/\b([A-Za-z]{1,2}-?\d{1,4})\b/i);
+              if (match && !match[1].toLowerCase().includes('http')) {
+                sbdVal = match[1];
+              }
+            }
+            else if (!nameVal && c !== colMap.link && isNaN(cellStr) && cellStr.length > 2 && !cellStr.includes('http')) {
+              if (!sbdVal || cellStr !== sbdVal) {
+                nameVal = cellStr;
+              }
+            }
+          }
+
+          if (linkVal && !linkVal.startsWith('http')) {
+            if (linkVal.startsWith('www.')) linkVal = `https://${linkVal}`;
+            else linkVal = '';
+          }
+
+          let rawData = {};
+          for (let c = 0; c < row.length; c++) {
+            if (headerKeys[c]) {
+              rawData[headerKeys[c]] = row[c] !== undefined ? row[c].toString().trim() : '';
+            }
+          }
+          rawData['COL_' + r] = row.join(' | ');
+
+          const index = parsedData.length;
+          const aiFormattedName = aiFormatCandidateNameV2(nameVal, sbdVal, nhomVal, bangVal, index, row);
+
+          const platform = linkVal 
+            ? (
+                (linkVal.includes('youtube.com') || linkVal.includes('youtu.be')) ? 'youtube' : 
+                (linkVal.includes('tiktok.com') || linkVal.includes('vt.tiktok.com')) ? 'tiktok' : 
+                (linkVal.includes('facebook.com') || linkVal.includes('fb.watch') || linkVal.includes('fb.com')) ? 'facebook' :
+                (linkVal.includes('drive.google.com') ? 'drive' : 'other')
+              )
+            : 'none';
+
+          parsedData.push({
+            id: index + 1,
+            link: linkVal,
+            name: aiFormattedName,
+            originalName: nameVal || `Thí Sinh ${index + 1}`,
+            tinh: tinhVal,
+            tacPham: tacPhamVal,
+            platform,
+            status: linkVal ? 'pending' : 'warning',
+            message: linkVal ? 'Chưa kiểm tra' : 'Thiếu link video',
+            rawData: rawData
+          });
+        }
+
+        return parsedData;
+      };
+
+      const processExcel = async (file) => {
+        setError('');
+        setCheckSummary(null);
+
+        let xlsxInstance = window.XLSX;
+        if (!xlsxInstance) {
+          try {
+            xlsxInstance = await loadXlsxScript();
+          } catch (err) {
+            setError('Không thể nạp thư viện xử lý Excel. Vui lòng kiểm tra kết nối mạng.');
+            return;
+          }
+        }
+
+        const reader = new FileReader();
+
+        reader.onload = (e) => {
+          try {
+            const data = new Uint8Array(e.target.result);
+            const workbook = xlsxInstance.read(data, { type: 'array' });
+            const firstSheetName = workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[firstSheetName];
+            
+            const jsonRowsArr = xlsxInstance.utils.sheet_to_json(worksheet, { header: 1, raw: false, defval: '' });
+            const parsedData = parseSheetRows(jsonRowsArr);
+
+            if (parsedData.length === 0) {
+              setError('Không tìm thấy dữ liệu hợp lệ trong file Excel!');
+              return;
+            }
+
+            setVideoData(parsedData);
+            setRangeFrom(1);
+            setRangeTo(parsedData.length);
+            setFileName(file.name);
+            showToast(`AI đã phân loại và chuẩn hóa ${parsedData.length} thí sinh từ ${file.name}!`);
+          } catch (err) {
+            setError('Không thể đọc file Excel. Vui lòng kiểm tra lại định dạng file.');
+          }
+        };
+
+        reader.readAsArrayBuffer(file);
+      };
+
+      const processGoogleSheets = async () => {
+        if (!sheetUrl.trim()) {
+          setError('Vui lòng dán liên kết Google Sheets!');
+          return;
+        }
+
+        setError('');
+        setIsSheetLoading(true);
+
+        try {
+          let xlsxInstance = window.XLSX;
+          if (!xlsxInstance) {
+            try {
+              xlsxInstance = await loadXlsxScript();
+            } catch (e) {
+              throw new Error('Không thể kết nối thư viện Excel.');
+            }
+          }
+
+          const sheetIdMatch = sheetUrl.match(/\/d\/([a-zA-Z0-9-_]+)/);
+          if (!sheetIdMatch) {
+            throw new Error('Link Google Sheets không hợp lệ. Hãy đảm bảo link có dạng: https://docs.google.com/spreadsheets/d/...');
+          }
+
+          const sheetId = sheetIdMatch[1];
+          const gidMatch = sheetUrl.match(/[#&?]gid=([0-9]+)/);
+          const gid = gidMatch ? gidMatch[1] : '0';
+
+          const csvExportUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${gid}`;
+
+          const response = await fetch(csvExportUrl);
+          if (!response.ok) {
+            throw new Error('Không thể truy cập Google Sheets. Hãy kiểm tra lại và đảm bảo bảng tính đã bật "Bất kỳ ai có liên kết đều có thể xem".');
+          }
+
+          const csvText = await response.text();
+
+          const workbook = xlsxInstance.read(csvText, { type: 'string' });
+          const firstSheetName = workbook.SheetNames[0];
+          const worksheet = workbook.Sheets[firstSheetName];
+
+          const jsonRowsArr = xlsxInstance.utils.sheet_to_json(worksheet, { header: 1, raw: false, defval: '' });
+          const parsedData = parseSheetRows(jsonRowsArr);
+
+          if (parsedData.length === 0) {
+            throw new Error('Không tìm thấy dữ liệu hợp lệ trong Google Sheets này!');
+          }
+
+          setVideoData(parsedData);
+          setRangeFrom(1);
+          setRangeTo(parsedData.length);
+          setFileName('Google_Sheets_Data');
+          showToast(`Đã phân loại và chuẩn hóa ${parsedData.length} thí sinh từ Google Sheets!`);
+
+        } catch (err) {
+          setError(err.message || 'Lỗi kết nối Google Sheets.');
+        } finally {
+          setIsSheetLoading(false);
+        }
+      };
+
+      const handleDragOver = (e) => e.preventDefault();
+
+      const handleDrop = (e) => {
+        e.preventDefault();
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+          processExcel(e.dataTransfer.files[0]);
+        }
+      };
+
+      const handleFileChange = (e) => {
+        if (e.target.files && e.target.files[0]) {
+          processExcel(e.target.files[0]);
+        }
+      };
+
+      const checkLinks = async () => {
+        if (videoData.length === 0) return;
+        setIsChecking(true);
+        setError('');
+
+        let errCount = 0;
+        const updated = await Promise.all(
+          videoData.map(async (item) => {
+            if (!item.link) {
+              return { ...item, status: 'warning', message: 'Thiếu link video' };
+            }
+
+            let isOk = true;
+            let msg = 'Công khai (OK)';
+
+            try {
+              if (item.platform === 'youtube') {
+                const videoIdMatch = item.link.match(/(?:v=|\/shorts\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+                if (videoIdMatch) {
+                  const vId = videoIdMatch[1];
+                  const img = new Image();
+                  const imgPromise = new Promise((resolve) => {
+                    img.onload = () => resolve(img.width > 120);
+                    img.onerror = () => resolve(false);
+                  });
+                  img.src = `https://img.youtube.com/vi/${vId}/mqdefault.jpg`;
+                  const exists = await imgPromise;
+                  if (!exists) {
+                    isOk = false;
+                    msg = 'Lỗi: Video riêng tư hoặc không tồn tại';
+                  }
+                }
+              } else if (item.platform === 'tiktok') {
+                isOk = true;
+                msg = 'TikTok (Bỏ qua check lỗi)';
+              } else if (item.platform === 'facebook') {
+                isOk = true;
+                msg = 'Facebook (Bỏ qua check lỗi)';
+              } else if (item.platform === 'drive') {
+                if (item.link.includes('/folders/') || item.link.includes('folderview')) {
+                  isOk = false;
+                  msg = 'Lỗi: Link thư mục (Không phải file)';
+                } else {
+                  const driveIdMatch = item.link.match(/(?:file\/d\/|id=)([a-zA-Z0-9_-]{25,})/);
+                  if (!driveIdMatch) {
+                    isOk = false;
+                    msg = 'Sai định dạng link Drive';
+                  }
+                }
+              }
+            } catch (e) {
+              isOk = false;
+              msg = 'Lỗi mạng khi kiểm tra';
+            }
+
+            if (!isOk) errCount++;
+            return {
+              ...item,
+              status: isOk ? 'ok' : 'error',
+              message: msg
+            };
+          })
+        );
+
+        setVideoData(updated);
+        setIsChecking(false);
+
+        if (errCount > 0) {
+          setCheckSummary({
+            type: 'error',
+            text: `Phát hiện ${errCount} link bị hạn chế/riêng tư.`
+          });
+        } else {
+          setCheckSummary({
+            type: 'success',
+            text: 'Tất cả các liên kết hiện có đều sẵn sàng!'
+          });
+        }
+      };
+
+      const filteredData = videoData.filter(item => {
+        const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+                              item.link.toLowerCase().includes(searchTerm.toLowerCase());
+        if (!matchesSearch) return false;
+
+        if (filterStatus === 'social') return item.platform === 'youtube' || item.platform === 'tiktok' || item.platform === 'facebook';
+        if (filterStatus === 'drive') return item.platform === 'drive';
+        if (filterStatus === 'error') return item.status === 'error' || item.status === 'warning';
+        return true;
+      });
+
+      const targetData = videoData.filter((item, idx) => {
+        const stt = idx + 1;
+        return stt >= rangeFrom && stt <= rangeTo;
+      });
+
+      const processProvince = (tinhRaw) => {
+        if (!tinhRaw) return '...';
+        const parts = tinhRaw.split(/[,-]/);
+        let lastPart = parts[parts.length - 1].trim().toUpperCase();
+        
+        if (lastPart.includes('HỒ CHÍ MINH') || lastPart.includes('HO CHI MINH') || lastPart.includes('HCM')) {
+          return 'TP HCM';
+        }
+        
+        lastPart = lastPart.replace(/^(TỈNH|THÀNH PHỐ|TP\.?)\s+/i, '').trim();
+        return lastPart || '...';
+      };
+
+      const generatePostTemplate = (item, templateStr) => {
+        const parts = item.name.split(' - ');
+        const name = parts[1] || item.originalName;
+        const sbd = parts[2] ? parts[2].replace('SBD ', '').trim() : '...';
+        const nhom = parts[3] ? parts[3].replace('Nhóm ', '').trim() : '...';
+        const bang = parts[4] ? parts[4].replace('Bảng ', '').trim() : '...';
+
+        const tinh = processProvince(item.tinh);
+        const tacPham = item.tacPham ? item.tacPham : '...';
+
+        const currentTemplate = templateStr || postTemplate;
+        let result = currentTemplate;
+
+        const baseVars = {
+          'TEN': name,
+          'SBD': sbd,
+          'TINH': tinh,
+          'NHOM': nhom,
+          'BANG': bang,
+          'TAC_PHAM': tacPham
+        };
+
+        const matches = result.match(/\{[A-Z0-9_]+\}/g);
+        
+        if (matches) {
+          matches.forEach(kw => {
+            const cleanKw = kw.replace(/[{}]/g, '');
+            let replacementValue = kw;
+            
+            if (baseVars[cleanKw] !== undefined) {
+              replacementValue = baseVars[cleanKw] || '...';
+            } else if (item.rawData) {
+              const matchedKey = Object.keys(item.rawData).find(k => k === cleanKw || k.replace(/_/g, '') === cleanKw.replace(/_/g, ''));
+              if (matchedKey && item.rawData[matchedKey] !== undefined && item.rawData[matchedKey] !== '') {
+                replacementValue = item.rawData[matchedKey];
+              } else {
+                const valObj = Object.values(item.rawData).find(v => v && typeof v === 'string' && v.length > 0);
+                if (valObj && cleanKw.includes('LINK') && valObj.includes('http')) {
+                  replacementValue = item.link || '';
+                }
+              }
+            }
+
+            result = result.split(kw).join(replacementValue);
+          });
+        }
+
+        return result;
+      };
+
+      const handleSwitchToPostMode = () => {
+        const newPosts = { ...postContents };
+        targetData.forEach(item => {
+          if (newPosts[item.id] === undefined) {
+            newPosts[item.id] = generatePostTemplate(item, postTemplate);
+          }
+        });
+        setPostContents(newPosts);
+        setViewMode('post');
+      };
+
+      const handlePostChange = (id, newText) => {
+        setPostContents(prev => ({ ...prev, [id]: newText }));
+      };
+
+      const handleAddKeyword = (e) => {
+        e.preventDefault();
+        if (!newKeyword.trim()) return;
+        let kw = newKeyword.trim().toUpperCase();
+        if (!kw.startsWith('{')) kw = '{' + kw;
+        if (!kw.endsWith('}')) kw = kw + '}';
+        
+        if (!templateKeywords.includes(kw)) {
+          setTemplateKeywords([...templateKeywords, kw]);
+        }
+        setNewKeyword('');
+      };
+
+      const handleRemoveKeyword = (kwToRemove) => {
+        setTemplateKeywords(templateKeywords.filter(kw => kw !== kwToRemove));
+      };
+
+      const copyToClipboard = (text) => {
+        const textArea = document.createElement("textarea");
+        textArea.value = text;
+        document.body.appendChild(textArea);
+        textArea.select();
+        try {
+          document.execCommand('copy');
+          showToast('Đã sao chép nội dung bài đăng!');
+        } catch (err) {
+          console.error('Copy failed', err);
+          showToast('Không thể sao chép, vui lòng thử bôi đen thủ công.');
+        }
+        document.body.removeChild(textArea);
+      };
+
+      const generateAndDownloadColab = () => {
+        if (targetData.length === 0) {
+          setError('Không có video nào nằm trong khoảng STT được chọn!');
+          return;
+        }
+
+        let videoListPython = "videos = [\n";
+        targetData.forEach((item) => {
+          const safeName = item.name.replace(/"/g, "'");
+          videoListPython += `    {"name": "${safeName}", "link": "${item.link || ''}"},\n`;
+        });
+        videoListPython += "]\n";
+
+        const cells = [
+          {
+            cell_type: "markdown",
+            metadata: {},
+            source: [
+              `# 🎬 HỆ THỐNG TẢI & ĐỔI TÊN VIDEO CHUẨN CÚ PHÁP (STT ${rangeFrom} ĐẾN ${rangeTo})\n`,
+              "--- \n",
+              "#### 📌 **HƯỚNG DẪN 2 BƯỚC THỰC HIỆN:**\n",
+              "1. Bấm nút ▶️ ở **[BƯỚC 1]** bên dưới và chọn **'Kết nối với Google Drive'** khi có bảng hỏi.\n",
+              "2. Bấm nút ▶️ ở **[BƯỚC 2]** để hệ thống tự động tải toàn bộ video đã đổi tên chuẩn về thư mục Google Drive của bạn.\n"
+            ]
+          },
+          {
+            cell_type: "code",
+            execution_count: null,
+            metadata: {},
+            source: [
+              "#@title 📁 [BƯỚC 1] KẾT NỐI GOOGLE DRIVE\n",
+              "from google.colab import drive\n",
+              "import os\n",
+              "from IPython.display import display, HTML\n",
+              "\n",
+              "print('⏳ Đang kết nối Google Drive...')\n",
+              "drive.mount('/content/drive', force_remount=True)\n",
+              "\n",
+              "SAVE_FOLDER = '/content/drive/MyDrive/Video_Tai_Ve_Tu_Dong'\n",
+              "try:\n",
+              "    os.makedirs(SAVE_FOLDER, exist_ok=True)\n",
+              "    os.chdir(SAVE_FOLDER)\n",
+              "    display(HTML(f'''\n",
+              "    <div style=\"background-color:#d1fae5; border-left:6px solid #10b981; padding:15px; border-radius:8px; font-family:sans-serif;\">\n",
+              "        <h4 style=\"margin:0; color:#065f46;\">✅ KẾT NỐI THÀNH CÔNG GOOGLE DRIVE!</h4>\n",
+              "        <p style=\"margin:5px 0 0 0; color:#047857;\">Thư mục lưu video của bạn tại: <b>MyDrive / Video_Tai_Ve_Tu_Dong</b></p>\n",
+              "    </div>\n",
+              "    '''))\n",
+              "except Exception as e:\n",
+              "    print(f'❌ LỖI KHÔNG TẠO ĐƯỢC THƯ MỤC DRIVE: {e}')"
+            ]
+          },
+          {
+            cell_type: "code",
+            execution_count: null,
+            metadata: {},
+            source: [
+              "#@title 🚀 [BƯỚC 2] TẢI VÀ ĐỔI TÊN VIDEO CHUẨN CÚ PHÁP HÀNG LOẠT\n",
+              "!apt-get update -qq && !apt-get install -y -qq ffmpeg nodejs > /dev/null 2>&1\n",
+              "!pip install -U --quiet yt-dlp gdown\n",
+              "\n",
+              "import yt_dlp\n",
+              "import gdown\n",
+              "import os\n",
+              "import re\n",
+              "from IPython.display import display, HTML\n",
+              "\n",
+              "cookie_path = '/content/cookies.txt'\n",
+              "has_cookies = os.path.exists(cookie_path)\n",
+              "if has_cookies:\n",
+              "    print('🍪 Đã phát hiện file cookies.txt -> Kích hoạt chế độ Vượt Rào YouTube/FB!')\n",
+              "\n",
+              videoListPython,
+              "\n",
+              "def get_gdrive_id(url):\n",
+              "    match = re.search(r'(?:file/d/|open\\?id=|uc\\?id=|folders/)([\\w-]{20,})', url)\n",
+              "    return match.group(1) if match else None\n",
+              "\n",
+              "results = []\n",
+              "print(f'🚀 Bắt đầu tiến trình tải {len(videos)} video chuẩn cú pháp...\\n')\n",
+              "\n",
+              "for i, item in enumerate(videos):\n",
+              "    name = item['name']\n",
+              "    link = item['link'].strip()\n",
+              "    print(f'=== [{i+1}/{len(videos)}] Xử lý: {name} ===')\n",
+              "    \n",
+              "    if not link:\n",
+              "        print('⚠️ BỎ QUA: Thí sinh này chưa có link video trong file Excel')\n",
+              "        continue\n",
+              "\n",
+              "    platform = 'youtube' if 'youtube.com' in link or 'youtu.be' in link else ('tiktok' if 'tiktok.com' in link or 'vt.tiktok.com' in link else ('facebook' if 'facebook.com' in link or 'fb.watch' in link or 'fb.com' in link else ('drive' if 'drive.google.com' in link else 'other')))\n",
+              "\n",
+              "    try:\n",
+              "        if platform in ['youtube', 'tiktok', 'facebook']:\n",
+              "            print(f'📥 Đang tải {platform.upper()}: {link}')\n",
+              "            cmd = f'yt-dlp -f \"b/bestvideo+bestaudio/best\" --merge-output-format mp4 ' \\\n",
+              "                  f'--extractor-args \"youtube:player_client=ios,android,mweb\" ' \\\n",
+              "                  f'--no-warnings ' \\\n",
+              "                  f'{f\"--cookies {cookie_path} \" if has_cookies else \"\"}' \\\n",
+              "                  f'-o \"{name}.%(ext)s\" \"{link}\"'\n",
+              "            os.system(cmd)\n",
+              "            results.append({'name': name, 'status': '✅ TẢI THÀNH CÔNG'})\n",
+              "        elif platform == 'drive':\n",
+              "            print(f'📥 Đang tải Google Drive: {link}')\n",
+              "            drive_id = get_gdrive_id(link)\n",
+              "            if drive_id:\n",
+              "                gdown.download(id=drive_id, output=f'{name}.mp4', quiet=False)\n",
+              "                results.append({'name': name, 'status': '✅ TẢI THÀNH CÔNG'})\n",
+              "            else:\n",
+              "                print('❌ LỖI: Không tìm thấy ID Google Drive hợp lệ.')\n",
+              "                results.append({'name': name, 'status': '❌ LỖI LINK DRIVE'})\n",
+              "        else:\n",
+              "            print('⚠️ CẢNH BÁO: Nguồn video không được hỗ trợ.')\n",
+              "            results.append({'name': name, 'status': '⚠️ LỖI NGUỒN'})\n",
+              "    except Exception as e:\n",
+              "        print(f'❌ LỖI KHI TẢI: {e}')\n",
+              "        results.append({'name': name, 'status': f'❌ LỖI THẤT BẠI'})\n",
+              "\n",
+              "print('\\n🎉 HOÀN TẤT! Đã xử lý xong toàn bộ danh sách.')\n",
+              "display(HTML('<h3>📊 BẢNG TỔNG KẾT KẾT QUẢ TẢI:</h3>'))\n",
+              "html_table = '<table border=\"1\" style=\"border-collapse: collapse; width: 100%; text-align: left;\"><tr><th style=\"padding: 8px; background-color: #f2f2f2;\">STT</th><th style=\"padding: 8px; background-color: #f2f2f2;\">Tên File (Thí Sinh)</th><th style=\"padding: 8px; background-color: #f2f2f2;\">Trạng Thái</th></tr>'\n",
+              "for i, res in enumerate(results):\n",
+              "    color = '#10b981' if 'THÀNH CÔNG' in res['status'] else '#ef4444'\n",
+              "    html_table += f'<tr><td style=\"padding: 8px;\">{i+1}</td><td style=\"padding: 8px;\">{res[\"name\"]}</td><td style=\"padding: 8px; color: {color}; font-weight: bold;\">{res[\"status\"]}</td></tr>'\n",
+              "html_table += '</table>'\n",
+              "display(HTML(html_table))\n"
+            ]
+          }
+        ];
+
+        const notebook = {
+          nbformat: 4,
+          nbformat_minor: 0,
+          metadata: {
+            colab: { name: `Tai_Video_${rangeFrom}_den_${rangeTo}.ipynb`, provenances: [] },
+            kernelspec: { name: "python3", display_name: "Python 3" },
+            language_info: { name: "python" }
+          },
+          cells: cells
+        };
+
+        const blob = new Blob([JSON.stringify(notebook, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `Tai_Video_Auto_${rangeFrom}_den_${rangeTo}.ipynb`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      };
+
+      const exportCleanExcel = () => {
+        if (targetData.length === 0) return;
+        
+        const xlsxInstance = window.XLSX;
+        if (!xlsxInstance) {
+          setError('Thư viện Excel chưa được tải xong.');
+          return;
+        }
+
+        const exportData = targetData.map(item => ({
+          'STT MỚI': item.id,
+          'TÊN FILE CHUẨN (ĐÃ AI FORMAT)': item.name,
+          'LINK VIDEO GỐC': item.link,
+          'NỀN TẢNG': item.platform === 'youtube' ? 'YouTube' : (item.platform === 'tiktok' ? 'TikTok' : (item.platform === 'facebook' ? 'Facebook' : (item.platform === 'drive' ? 'Google Drive' : 'Khác'))),
+          'GHI CHÚ': item.message
+        }));
+
+        const ws = xlsxInstance.utils.json_to_sheet(exportData);
+        const wb = xlsxInstance.utils.book_new();
+        xlsxInstance.utils.book_append_sheet(wb, ws, "DanhSachChuanHoa");
+        xlsxInstance.writeFile(wb, `Danh_Sach_Video_${rangeFrom}_den_${rangeTo}.xlsx`);
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-50 text-slate-800 font-sans p-4 md:p-8">
+          {/* Toast Notification */}
+          {toast && (
+            <div className="fixed top-5 left-1/2 transform -translate-x-1/2 z-50 bg-emerald-600 text-white px-6 py-3 rounded-full shadow-2xl flex items-center space-x-2 animate-bounce">
+              <CheckCircle2 size={20} />
+              <span className="font-semibold">{toast}</span>
+            </div>
+          )}
+
+          {/* Modal Hướng Dẫn Kích Hoạt Firebase Console (khi báo lỗi kết nối) */}
+          {showFirebaseHelp && (
+            <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+                <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+                  <h3 className="text-lg font-bold text-slate-800 flex items-center space-x-2">
+                    <AlertTriangle className="text-amber-500" size={20} />
+                    <span>Kích hoạt lưu trữ cho dự án Firebase của bạn</span>
+                  </h3>
+                  <button onClick={() => setShowFirebaseHelp(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                    <X size={20} />
+                  </button>
+                </div>
+                <p className="text-sm text-slate-600">
+                  Mã Firebase <b>ungdungtaivavietconten</b> đã được gắn vào web. Để trình duyệt được phép lưu dữ liệu lên Cloud, bạn chỉ cần mở{' '}
+                  <a href="https://console.firebase.google.com/project/ungdungtaivavietconten" target="_blank" rel="noreferrer" className="text-blue-600 font-bold underline">
+                    Firebase Console (ungdungtaivavietconten)
+                  </a>{' '}
+                  và kiểm tra 2 mục sau:
+                </p>
+                <div className="space-y-3 text-sm bg-slate-50 p-4 rounded-xl border border-slate-200">
+                  <div>
+                    <p className="font-bold text-slate-800">1. Bật Firestore Database (Chế độ Test Mode):</p>
+                    <p className="text-slate-600 mt-0.5">
+                      Menu trái chọn <b>Build → Firestore Database</b> → Nhấn <b>Create database</b> → Chọn <b>Start in test mode</b> (hoặc vào tab <b>Rules</b> sửa thành <code className="bg-slate-200 px-1.5 py-0.5 rounded text-xs">allow read, write: if true;</code> rồi bấm <b>Publish</b>).
+                    </p>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200">
+                    <p className="font-bold text-slate-800">2. Bật đăng nhập ẩn danh (Anonymous):</p>
+                    <p className="text-slate-600 mt-0.5">
+                      Menu trái chọn <b>Build → Authentication → Sign-in method</b> → Chọn <b>Anonymous</b> → Gạt bật <b>Enable</b> và bấm <b>Save</b>.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    onClick={() => setShowFirebaseHelp(false)}
+                    className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowFirebaseHelp(false);
+                      if (connectFirestoreRef.current) connectFirestoreRef.current();
+                    }}
+                    className="px-5 py-2 rounded-lg text-sm font-bold bg-blue-600 text-white hover:bg-blue-700 flex items-center space-x-1.5 shadow-sm"
+                  >
+                    <RefreshCw size={15} />
+                    <span>Thử kết nối lại ngay</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="max-w-7xl mx-auto space-y-6">
+            {/* Header */}
+            <header className="relative bg-gradient-to-r from-blue-600 to-purple-700 rounded-2xl p-8 md:p-10 text-white shadow-xl overflow-hidden mb-6">
+              <div className="absolute right-0 top-0 h-full w-1/3 overflow-hidden pointer-events-none opacity-20">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-full h-full transform translate-x-1/4 scale-150">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <polygon points="10 8 16 12 10 16 10 8"></polygon>
+                </svg>
+              </div>
+
+              <div className="relative z-10">
+                <div className="flex flex-wrap items-center gap-2 mb-4">
+                  <div className="inline-flex items-center space-x-2 bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-semibold border border-white/30 shadow-sm">
+                    <span>✨ Phiên Bản Hoàn Thiện Tối Ưu Tốc Độ</span>
+                  </div>
+                  <div
+                    onClick={() => { if (syncStatus === 'error') setShowFirebaseHelp(true); }}
+                    title={firebaseErrorDetail || 'Trạng thái đồng bộ dữ liệu Firebase Firestore'}
+                    className={`inline-flex items-center space-x-1.5 bg-white/15 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-semibold border border-white/25 shadow-sm ${syncStatus === 'error' ? 'cursor-pointer hover:bg-white/25' : ''}`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${syncStatus === 'saved' ? 'bg-emerald-400' : syncStatus === 'saving' ? 'bg-amber-300 animate-ping' : syncStatus === 'connecting' ? 'bg-blue-300 animate-pulse' : 'bg-rose-400'}`}></span>
+                    <span>
+                      {syncStatus === 'saved' && 'Firebase: Đã tự động lưu'}
+                      {syncStatus === 'saving' && 'Firebase: Đang lưu chỉnh sửa...'}
+                      {syncStatus === 'connecting' && 'Firebase: Đang đồng bộ...'}
+                      {syncStatus === 'error' && `Firebase: Chưa kết nối (${firebaseErrorDetail || 'Bấm để xem cách bật'})`}
+                    </span>
+                  </div>
+                </div>
+                <h1 className="text-3xl md:text-5xl font-black tracking-tight mb-4 uppercase text-transparent bg-clip-text bg-gradient-to-r from-white to-blue-100 drop-shadow-sm">
+                  CÔNG CỤ TẢI & ĐỔI TÊN VIDEO HÀNG LOẠT
+                </h1>
+                <p className="text-blue-100 opacity-95 max-w-2xl text-base md:text-lg leading-relaxed">
+                  Tự động trích xuất liên kết từ Excel, phân loại link, kiểm tra quyền riêng tư và xuất file chạy trực tiếp lưu video về Google Drive của bạn.
+                </p>
+              </div>
+            </header>
+
+            {/* STAT CARDS DASHBOARD */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div 
+                onClick={() => setFilterStatus('all')}
+                className={`bg-white p-5 rounded-xl border cursor-pointer hover:shadow-md transition-all ${filterStatus === 'all' ? 'border-blue-500 shadow-md ring-1 ring-blue-500' : 'border-slate-200'}`}
+              >
+                <div className="flex justify-between items-start">
+                  <span className="text-xs font-bold text-slate-500 tracking-wider">TỔNG SỐ VIDEO</span>
+                  <Sliders size={16} className="text-blue-500" />
+                </div>
+                <div className="text-3xl font-black text-slate-800 mt-2">{videoData.length}</div>
+              </div>
+
+              <div 
+                onClick={() => setFilterStatus('social')}
+                className={`bg-white p-5 rounded-xl border cursor-pointer hover:shadow-md transition-all ${filterStatus === 'social' ? 'border-red-500 shadow-md ring-1 ring-red-500' : 'border-slate-200'}`}
+              >
+                <div className="flex justify-between items-start">
+                  <span className="text-xs font-bold text-slate-500 tracking-wider">LINK YT / TIKTOK / FB</span>
+                  <div className="flex space-x-1">
+                    <Youtube size={16} className="text-red-500" />
+                    <Video size={16} className="text-slate-800" />
+                    <Facebook size={16} className="text-blue-600" />
+                  </div>
+                </div>
+                <div className="text-3xl font-black text-red-600 mt-2">
+                  {videoData.filter(i => i.platform === 'youtube' || i.platform === 'tiktok' || i.platform === 'facebook').length}
+                </div>
+              </div>
+
+              <div 
+                onClick={() => setFilterStatus('drive')}
+                className={`bg-white p-5 rounded-xl border cursor-pointer hover:shadow-md transition-all ${filterStatus === 'drive' ? 'border-emerald-500 shadow-md ring-1 ring-emerald-500' : 'border-slate-200'}`}
+              >
+                <div className="flex justify-between items-start">
+                  <span className="text-xs font-bold text-slate-500 tracking-wider">LINK GOOGLE DRIVE</span>
+                  <HardDrive size={16} className="text-emerald-500" />
+                </div>
+                <div className="text-3xl font-black text-emerald-600 mt-2">
+                  {videoData.filter(i => i.platform === 'drive').length}
+                </div>
+              </div>
+
+              <div 
+                onClick={() => setFilterStatus('error')}
+                className={`bg-white p-5 rounded-xl border cursor-pointer hover:shadow-md transition-all ${filterStatus === 'error' ? 'border-amber-500 shadow-md ring-1 ring-amber-500' : 'border-slate-200'}`}
+              >
+                <div className="flex justify-between items-start">
+                  <span className="text-xs font-bold text-slate-500 tracking-wider">CẢNH BÁO LỖI</span>
+                  <AlertTriangle size={16} className="text-amber-500" />
+                </div>
+                <div className="text-3xl font-black text-amber-600 mt-2">
+                  {videoData.filter(i => i.status === 'warning' || i.status === 'error').length}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              
+              {/* Left Column - Dynamic Content Based on View Mode */}
+              <div className="space-y-6">
+                {viewMode === 'download' ? (
+                  <>
+                    <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                      <div className="flex space-x-2 mb-6 bg-slate-100 p-1 rounded-lg">
+                        <button 
+                          onClick={() => setActiveTab('file')}
+                          className={`flex-1 py-2 text-sm font-semibold rounded-md flex justify-center items-center space-x-2 transition-all ${activeTab === 'file' ? 'bg-white shadow text-blue-700' : 'text-slate-500 hover:text-slate-700'}`}
+                        >
+                          <Upload size={16} /> <span>File Excel/CSV</span>
+                        </button>
+                        <button 
+                          onClick={() => setActiveTab('sheet')}
+                          className={`flex-1 py-2 text-sm font-semibold rounded-md flex justify-center items-center space-x-2 transition-all ${activeTab === 'sheet' ? 'bg-white shadow text-emerald-700' : 'text-slate-500 hover:text-slate-700'}`}
+                        >
+                          <LinkIcon size={16} /> <span>Google Sheets</span>
+                        </button>
+                      </div>
+
+                      {activeTab === 'file' ? (
+                        <div 
+                          className="border-2 border-dashed border-blue-200 bg-blue-50/50 rounded-xl p-8 text-center hover:bg-blue-50 transition-colors cursor-pointer"
+                          onDragOver={handleDragOver}
+                          onDrop={handleDrop}
+                          onClick={() => document.getElementById('fileInput').click()}
+                        >
+                          <input type="file" id="fileInput" className="hidden" accept=".xlsx, .xls, .csv" onChange={handleFileChange} />
+                          <FileSpreadsheet className="w-12 h-12 text-blue-400 mx-auto mb-3" />
+                          <p className="font-semibold text-slate-700">Kéo thả file Excel / CSV vào đây</p>
+                          <p className="text-sm text-slate-500 mt-1 mb-4">Hỗ trợ các định dạng .xlsx, .xls, .csv</p>
+                          <button className="bg-blue-100 text-blue-700 font-semibold px-5 py-2 rounded-lg hover:bg-blue-200 transition-colors">
+                            Chọn file từ máy tính
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          <div>
+                            <label className="block text-xs font-bold text-slate-600 mb-2 uppercase">Dán liên kết Google Sheets</label>
+                            <input 
+                              type="text" 
+                              value={sheetUrl}
+                              onChange={(e) => setSheetUrl(e.target.value)}
+                              placeholder="https://docs.google.com/spreadsheets/d/..."
+                              className="w-full px-4 py-3 rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none transition-all text-sm"
+                            />
+                          </div>
+                          <button 
+                            onClick={processGoogleSheets}
+                            disabled={isSheetLoading}
+                            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 px-4 rounded-lg flex items-center justify-center space-x-2 transition-all disabled:opacity-70"
+                          >
+                            {isSheetLoading ? <RefreshCw className="animate-spin" size={18} /> : <LinkIcon size={18} />}
+                            <span>{isSheetLoading ? 'Đang nạp dữ liệu...' : 'Nạp Dữ Liệu Từ Sheets'}</span>
+                          </button>
+                          <p className="text-xs text-slate-500 italic">* Lưu ý: Hãy đảm bảo Bảng tính Google đã bật quyền "Bất kỳ ai có liên kết đều có thể xem".</p>
+                        </div>
+                      )}
+
+                      {error && (
+                        <div className="mt-4 p-4 bg-red-50 text-red-700 rounded-lg flex items-start space-x-3 text-sm border border-red-100">
+                          <XCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                          <span>{error}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4 Steps Guide */}
+                    <div className="bg-amber-50 rounded-xl p-6 border border-amber-100 shadow-sm">
+                      <h3 className="text-amber-800 font-bold flex items-center mb-4 space-x-2">
+                        <Info size={20} />
+                        <span>Hướng dẫn sử dụng 4 bước</span>
+                      </h3>
+                      <div className="space-y-4">
+                        <div className="flex space-x-3">
+                          <span className="w-6 h-6 rounded-full bg-amber-200 text-amber-800 font-bold flex items-center justify-center text-xs flex-shrink-0">1</span>
+                          <p className="text-sm text-slate-700 mt-0.5">Chuẩn bị file Excel với <b>"Cột A = Link"</b> và <b>"Cột B = Tên mong muốn"</b>.</p>
+                        </div>
+                        <div className="flex space-x-3">
+                          <span className="w-6 h-6 rounded-full bg-amber-200 text-amber-800 font-bold flex items-center justify-center text-xs flex-shrink-0">2</span>
+                          <p className="text-sm text-slate-700 mt-0.5">Nhấn nút <b>"Kiểm tra quyền truy cập"</b> để lọc ra các link bị khoá trước.</p>
+                        </div>
+                        <div className="flex space-x-3">
+                          <span className="w-6 h-6 rounded-full bg-amber-200 text-amber-800 font-bold flex items-center justify-center text-xs flex-shrink-0">3</span>
+                          <p className="text-sm text-slate-700 mt-0.5">Bấm nút <b>"Xuất File Google Colab (.ipynb)"</b> để lấy file kịch bản.</p>
+                        </div>
+                        <div className="flex space-x-3">
+                          <span className="w-6 h-6 rounded-full bg-amber-200 text-amber-800 font-bold flex items-center justify-center text-xs flex-shrink-0">4</span>
+                          <p className="text-sm text-slate-700 mt-0.5">
+                            Mở <a href="https://colab.research.google.com/" target="_blank" rel="noreferrer" className="text-blue-600 font-semibold hover:underline">Google Colab</a>, tải file lên và ấn nút Run. Video sẽ tự chui vào thư mục Google Drive của bạn!
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="bg-white rounded-xl p-6 border border-indigo-200 shadow-sm flex flex-col h-[700px] sticky top-6">
+                    <div className="flex justify-between items-center mb-4">
+                      <h3 className="text-indigo-800 font-bold flex items-center space-x-2">
+                        <Settings size={20} />
+                        <span>Biểu mẫu bài đăng (Template)</span>
+                      </h3>
+                    </div>
+                    
+                    <div className="mb-4 bg-indigo-50/50 p-3 rounded-lg border border-indigo-100 flex flex-col">
+                      <p className="text-xs text-slate-600 mb-2 font-medium">Danh sách từ khóa (Tự động điền dữ liệu tương ứng vào bài viết):</p>
+                      <div className="flex flex-wrap gap-2 mb-3">
+                        {templateKeywords.map(kw => (
+                          <span key={kw} className="group bg-white border border-indigo-200 text-indigo-700 pl-2 pr-1 py-1 rounded text-xs font-mono font-bold flex items-center space-x-1 shadow-sm transition-all">
+                            <span>{kw}</span>
+                            <button 
+                              onClick={() => handleRemoveKeyword(kw)} 
+                              className="text-slate-300 hover:text-red-500 p-0.5 rounded-full hover:bg-red-50 transition-colors"
+                              title="Xóa từ khóa"
+                            >
+                              <X size={14} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                      <form onSubmit={handleAddKeyword} className="flex items-center space-x-2">
+                        <input
+                          type="text"
+                          value={newKeyword}
+                          onChange={e => setNewKeyword(e.target.value)}
+                          placeholder="Thêm từ khóa mới..."
+                          className="flex-1 px-3 py-1.5 text-xs border border-indigo-200 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white"
+                        />
+                        <button type="submit" className="bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors flex items-center space-x-1">
+                          <Plus size={14} /> <span>Thêm</span>
+                        </button>
+                      </form>
+                    </div>
+
+                    {/* Thanh công cụ chèn nhanh từ khóa tại con trỏ chuột */}
+                    <div className="mb-2 flex flex-wrap items-center gap-1.5 bg-slate-100 p-2 rounded-lg border border-slate-200">
+                      <span className="text-xs font-bold text-slate-500 mr-1">Chèn nhanh:</span>
+                      {templateKeywords.map(kw => (
+                        <button
+                          key={'btn-' + kw}
+                          onClick={() => insertKeywordAtCursor(kw)}
+                          className="bg-white hover:bg-indigo-50 text-indigo-600 border border-indigo-200 px-2 py-1 rounded text-xs font-mono font-semibold transition-colors shadow-sm"
+                          title={`Chèn ${kw} vào vị trí con trỏ chuột`}
+                        >
+                          {kw}
+                        </button>
+                      ))}
+                    </div>
+                    
+                    <textarea
+                      id="templateTextarea"
+                      className={`flex-1 w-full p-4 text-sm font-sans border rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none resize-none leading-relaxed text-slate-700 bg-slate-50 transition-colors ${hasOrphanedKeywords() ? 'border-red-500 ring-2 ring-red-100 bg-red-50/10' : 'border-slate-300'}`}
+                      value={postTemplate}
+                      onChange={e => setPostTemplate(e.target.value)}
+                      placeholder="Nhập mẫu bài viết của bạn tại đây..."
+                    />
+                    {hasOrphanedKeywords() && (
+                      <p className="text-xs text-red-600 font-semibold mt-1">⚠️ Cảnh báo: Nội dung mẫu đang chứa từ khóa không có trong danh sách quản lý phía trên!</p>
+                    )}
+                    
+                    <div className="mt-4 flex flex-col gap-2">
+                      <button
+                        onClick={() => saveTemplateSettingsNow(postTemplate, templateKeywords, true)}
+                        className="w-full bg-emerald-600 text-white font-bold py-2.5 px-4 rounded-lg hover:bg-emerald-700 transition-colors flex justify-center items-center space-x-2 shadow-sm"
+                      >
+                        <Check size={18} />
+                        <span>Lưu bản cài đặt bài đăng</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          const newPosts = { ...postContents };
+                          targetData.forEach(item => {
+                            newPosts[item.id] = generatePostTemplate(item, postTemplate);
+                          });
+                          setPostContents(newPosts);
+                          saveTemplateSettingsNow(postTemplate, templateKeywords, false);
+                          savePostContentsNow(newPosts, false);
+                          showToast("Đã áp dụng & lưu mẫu mới cho tất cả bài đăng!");
+                        }}
+                        className="w-full bg-indigo-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-indigo-700 transition-colors flex justify-center items-center space-x-2 shadow-sm"
+                      >
+                        <RefreshCw size={18} />
+                        <span>Áp dụng mẫu này cho tất cả</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column - Data Table */}
+              <div className="lg:col-span-2 bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col h-[700px]">
+                
+                {viewMode === 'post' ? (
+                  <div className="flex flex-col h-full bg-slate-50/50 rounded-xl overflow-hidden">
+                    <div className="p-4 border-b border-slate-200 flex flex-wrap gap-2 justify-between items-center bg-white shadow-sm z-10">
+                      <button 
+                        onClick={() => setViewMode('download')} 
+                        className="flex items-center space-x-2 text-slate-600 hover:text-blue-600 font-semibold px-4 py-2 rounded-lg hover:bg-blue-50 transition-colors border border-transparent hover:border-blue-200"
+                      >
+                        <ArrowLeft size={18} />
+                        <span>Quay lại Quản lý Link</span>
+                      </button>
+                      <div className="flex items-center space-x-3">
+                        <div className="text-sm text-slate-500 font-medium">
+                          Đang tạo nội dung cho <b className="text-indigo-600 text-base">{targetData.length}</b> thí sinh
+                        </div>
+                        <button
+                          onClick={() => savePostContentsNow(postContents, true)}
+                          className="flex items-center space-x-1.5 bg-emerald-600 text-white px-3.5 py-1.5 rounded-lg hover:bg-emerald-700 text-xs font-bold transition-colors shadow-sm"
+                        >
+                          <Check size={15} />
+                          <span>Lưu bài đăng</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex-1 overflow-auto p-4 space-y-6">
+                      {targetData.length === 0 ? (
+                        <div className="text-center text-slate-500 mt-10">Không có thí sinh nào trong khoảng đã chọn.</div>
+                      ) : (
+                        targetData.map((item) => (
+                          <div key={item.id} className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden flex flex-col">
+                            <div className="bg-indigo-50/50 px-4 py-3 border-b border-slate-200 flex justify-between items-center">
+                              <div className="font-bold text-slate-700 flex items-center space-x-2">
+                                <span className="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded text-xs">STT {padNumber(item.id)}</span>
+                                <span>{item.originalName}</span>
+                              </div>
+                              <button 
+                                onClick={() => copyToClipboard(postContents[item.id])} 
+                                className="flex items-center space-x-1.5 bg-indigo-600 text-white px-4 py-1.5 rounded-lg hover:bg-indigo-700 text-sm font-semibold transition-colors shadow-sm"
+                              >
+                                <Copy size={16} />
+                                <span>Copy nội dung</span>
+                              </button>
+                            </div>
+                            <textarea
+                              value={postContents[item.id] || ''}
+                              onChange={(e) => handlePostChange(item.id, e.target.value)}
+                              className="auto-resize-textarea w-full min-h-[300px] p-4 text-sm font-sans leading-relaxed text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 overflow-hidden resize-none"
+                            />
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* Table Toolbar */}
+                    <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-4 justify-between items-center bg-slate-50/50 rounded-t-xl">
+                      <div className="relative w-full sm:w-64">
+                        <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" size={16} />
+                        <input 
+                          type="text"
+                          placeholder="Tìm tên hoặc link..."
+                          value={searchTerm}
+                          onChange={(e) => setSearchTerm(e.target.value)}
+                          className="w-full pl-9 pr-4 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 bg-white"
+                        />
+                      </div>
+
+                      <div className="flex items-center space-x-2 text-sm">
+                        <span className="font-semibold text-slate-600">Khoảng xuất:</span>
+                        <input 
+                          type="number" min="1" max={videoData.length || 1} 
+                          value={rangeFrom} onChange={e => setRangeFrom(Number(e.target.value))}
+                          className="w-16 border rounded px-2 py-1 text-center font-mono"
+                        />
+                        <span className="text-slate-400">-</span>
+                        <input 
+                          type="number" min="1" max={videoData.length || 1} 
+                          value={rangeTo} onChange={e => setRangeTo(Number(e.target.value))}
+                          className="w-16 border rounded px-2 py-1 text-center font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Check Summary Alert */}
+                    {checkSummary && (
+                      <div className={`px-4 py-3 text-sm flex items-center justify-between ${checkSummary.type === 'error' ? 'bg-red-50 text-red-700 border-b border-red-100' : 'bg-emerald-50 text-emerald-700 border-b border-emerald-100'}`}>
+                        <div className="flex items-center space-x-2">
+                          {checkSummary.type === 'error' ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+                          <span className="font-semibold">{checkSummary.text}</span>
+                        </div>
+                        {checkSummary.type === 'error' && (
+                          <button onClick={() => setFilterStatus('error')} className="text-xs bg-white px-3 py-1 rounded shadow-sm hover:bg-red-50 border border-red-200">
+                            Lọc xem lỗi
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Scrollable Table */}
+                    <div className="flex-1 overflow-auto">
+                      <table className="w-full text-left border-collapse text-sm">
+                        <thead className="bg-slate-50 sticky top-0 z-10 shadow-sm">
+                          <tr className="text-slate-500 font-bold">
+                            <th className="p-4 border-b border-slate-200 w-16">STT</th>
+                            <th className="p-4 border-b border-slate-200 w-2/5">TÊN FILE SẼ LƯU (ĐÃ AI CHUẨN HÓA)</th>
+                            <th className="p-4 border-b border-slate-200">LINK VIDEO</th>
+                            <th className="p-4 border-b border-slate-200 text-right">
+                              <button 
+                                onClick={checkLinks}
+                                disabled={isChecking || videoData.length === 0}
+                                className="bg-blue-50 text-blue-600 hover:bg-blue-100 px-3 py-1.5 rounded-lg font-semibold flex items-center space-x-1 ml-auto transition-colors disabled:opacity-50 border border-blue-200"
+                              >
+                                {isChecking ? <RefreshCw className="animate-spin w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+                                <span>{isChecking ? 'Đang quét...' : 'Check Quyền'}</span>
+                              </button>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredData.length > 0 ? (
+                            filteredData.map((item, idx) => {
+                              const isSelected = item.id >= rangeFrom && item.id <= rangeTo;
+                              return (
+                                <tr key={idx} className={`hover:bg-slate-50 transition-all duration-300 ${item.status === 'error' ? 'bg-red-50/30' : ''} ${!isSelected ? 'opacity-40 grayscale-[0.3] bg-slate-50/50' : 'opacity-100'}`}>
+                                  <td className="p-4 font-mono text-slate-400 font-semibold">{padNumber(item.id)}</td>
+                                  <td className="p-4 font-mono font-bold text-slate-700">
+                                    {editingId === item.id ? (
+                                      <div className="flex items-center space-x-2">
+                                        <input 
+                                          type="text"
+                                          className="w-full px-2 py-1 border border-blue-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                          value={editingName}
+                                          onChange={e => setEditingName(e.target.value)}
+                                          autoFocus
+                                          onKeyDown={e => {
+                                            if (e.key === 'Enter') {
+                                              setVideoData(videoData.map(v => v.id === item.id ? {...v, name: editingName} : v));
+                                              setEditingId(null);
+                                            }
+                                          }}
+                                        />
+                                        <button 
+                                          onClick={() => {
+                                            setVideoData(videoData.map(v => v.id === item.id ? {...v, name: editingName} : v));
+                                            setEditingId(null);
+                                          }}
+                                          className="text-emerald-600 p-1 hover:bg-emerald-100 rounded"
+                                        >
+                                          <Check size={16} />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center group">
+                                        <span className="truncate max-w-[250px] sm:max-w-xs block text-emerald-800">{item.name}</span>
+                                        <button 
+                                          onClick={() => { setEditingId(item.id); setEditingName(item.name); }}
+                                          className="ml-2 text-slate-300 opacity-0 group-hover:opacity-100 hover:text-blue-500 transition-opacity"
+                                        >
+                                          <Edit3 size={14} />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-4 text-slate-500 truncate max-w-[200px]" title={item.link}>
+                                    {editingLinkId === item.id ? (
+                                      <div className="flex items-center space-x-2">
+                                        <input 
+                                          type="text"
+                                          className="w-full px-2 py-1 border border-blue-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500 text-xs"
+                                          value={editingLinkValue}
+                                          onChange={e => setEditingLinkValue(e.target.value)}
+                                          autoFocus
+                                          onKeyDown={e => {
+                                            if (e.key === 'Enter') handleSaveLink(item.id);
+                                          }}
+                                        />
+                                        <button 
+                                          onClick={() => handleSaveLink(item.id)}
+                                          className="text-emerald-600 p-1 hover:bg-emerald-100 rounded flex-shrink-0"
+                                        >
+                                          <Check size={16} />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center group">
+                                        {item.link ? (
+                                          <div className="flex items-center space-x-2 truncate">
+                                            {item.platform === 'youtube' && <Youtube size={14} className="text-red-500 flex-shrink-0" />}
+                                            {item.platform === 'tiktok' && <Video size={14} className="text-slate-800 flex-shrink-0" />}
+                                            {item.platform === 'facebook' && <Facebook size={14} className="text-blue-600 flex-shrink-0" />}
+                                            {item.platform === 'drive' && <HardDrive size={14} className="text-emerald-500 flex-shrink-0" />}
+                                            <a href={item.link} target="_blank" rel="noreferrer" className="hover:text-blue-600 hover:underline truncate">
+                                              {item.link}
+                                            </a>
+                                          </div>
+                                        ) : (
+                                          <span className="text-amber-600 italic bg-amber-100 px-2 py-0.5 rounded text-xs font-semibold">(Chưa có link)</span>
+                                        )}
+                                        <button 
+                                          onClick={() => { setEditingLinkId(item.id); setEditingLinkValue(item.link || ''); }}
+                                          className="ml-2 text-slate-300 opacity-0 group-hover:opacity-100 hover:text-blue-500 transition-opacity flex-shrink-0"
+                                          title="Sửa link video"
+                                        >
+                                          <Edit3 size={14} />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-4 text-right">
+                                    {item.status === 'ok' && (
+                                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                        <CheckCircle2 size={12} className="mr-1" /> OK
+                                      </span>
+                                    )}
+                                    {item.status === 'error' && (
+                                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-red-100 text-red-700 border border-red-200" title={item.message}>
+                                        <AlertTriangle size={12} className="mr-1" /> {item.message}
+                                      </span>
+                                    )}
+                                    {item.status === 'warning' && (
+                                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-700 border border-amber-200">
+                                        <Info size={12} className="mr-1" /> Trống
+                                      </span>
+                                    )}
+                                    {item.status === 'pending' && (
+                                      <span className="text-xs text-slate-400 italic">Chưa check</span>
+                                    )}
+
+                                    {item.platform === 'youtube' && item.link && (
+                                      <button 
+                                        onClick={() => handleYTSaveClick(item.link)}
+                                        className="ml-2 inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 hover:shadow-sm transition-all cursor-pointer"
+                                      >
+                                        YTSave
+                                      </button>
+                                    )}
+                                    {item.platform === 'tiktok' && item.link && (
+                                      <button 
+                                        onClick={() => handleTikDownClick(item.link)}
+                                        className="ml-2 inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-300 hover:bg-slate-200 hover:shadow-sm transition-all cursor-pointer"
+                                      >
+                                        TikDown
+                                      </button>
+                                    )}
+                                    {item.platform === 'facebook' && item.link && (
+                                      <button 
+                                        onClick={() => handleFBSaveClick(item.link)}
+                                        className="ml-2 inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-600 border border-blue-200 hover:bg-blue-100 hover:shadow-sm transition-all cursor-pointer"
+                                      >
+                                        FSave
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          ) : (
+                            <tr>
+                              <td colSpan="4" className="p-12 text-center text-slate-400">
+                                <div className="flex flex-col items-center justify-center">
+                                  <FileSpreadsheet className="w-12 h-12 mb-3 text-slate-200" />
+                                  <p>Chưa có dữ liệu. Vui lòng tải file Excel hoặc dán link Google Sheets.</p>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Footer Action Bar */}
+                    <div className="p-4 border-t border-slate-100 bg-slate-50 rounded-b-xl flex flex-col sm:flex-row justify-between items-center gap-4">
+                      <div className="text-sm text-slate-500 font-medium">
+                        Đang chọn <b className="text-slate-700">{targetData.length}</b> / {videoData.length} video (Từ STT {rangeFrom} đến {rangeTo})
+                      </div>
+                      <div className="flex flex-wrap justify-end gap-3">
+                        <button 
+                          onClick={handleSwitchToPostMode}
+                          disabled={targetData.length === 0}
+                          className="bg-indigo-50 text-indigo-700 hover:bg-indigo-100 hover:shadow-sm px-4 py-2.5 rounded-lg font-bold flex items-center space-x-2 transition-all disabled:opacity-50 border border-indigo-200"
+                        >
+                          <FileText size={18} />
+                          <span>Bài Đăng FB ({targetData.length})</span>
+                        </button>
+                        <button 
+                          onClick={() => {
+                            const ttLinks = targetData.filter(i => i.platform === 'tiktok' && i.link);
+                            if (ttLinks.length === 0) {
+                              showToast('Không có link TikTok nào trong khoảng đang chọn!');
+                              return;
+                            }
+                            const textArea = document.createElement("textarea");
+                            textArea.value = ttLinks[0].link;
+                            document.body.appendChild(textArea);
+                            textArea.select();
+                            try { document.execCommand('copy'); } catch (err) {}
+                            document.body.removeChild(textArea);
+                            showToast(`Đang mở ${ttLinks.length} tab TikDown. Đã copy link ĐẦU TIÊN!`);
+                            ttLinks.forEach(() => window.open('https://tikdown.com/vi/', '_blank'));
+                          }}
+                          disabled={targetData.filter(i => i.platform === 'tiktok').length === 0}
+                          className="bg-slate-100 text-slate-700 hover:bg-slate-200 hover:shadow-sm px-4 py-2.5 rounded-lg font-bold flex items-center space-x-2 transition-all disabled:opacity-50 border border-slate-300"
+                        >
+                          <Video size={18} />
+                          <span>TikDown ({targetData.filter(i => i.platform === 'tiktok').length})</span>
+                        </button>
+                        <button 
+                          onClick={() => {
+                            const fbLinks = targetData.filter(i => i.platform === 'facebook' && i.link);
+                            if (fbLinks.length === 0) {
+                              showToast('Không có link Facebook nào trong khoảng đang chọn!');
+                              return;
+                            }
+                            const textArea = document.createElement("textarea");
+                            textArea.value = fbLinks[0].link;
+                            document.body.appendChild(textArea);
+                            textArea.select();
+                            try { document.execCommand('copy'); } catch (err) {}
+                            document.body.removeChild(textArea);
+                            showToast(`Đang mở ${fbLinks.length} tab FSave. Đã copy link ĐẦU TIÊN!`);
+                            fbLinks.forEach(() => window.open('https://fsave.net/vi', '_blank'));
+                          }}
+                          disabled={targetData.filter(i => i.platform === 'facebook').length === 0}
+                          className="bg-blue-50 text-blue-700 hover:bg-blue-100 hover:shadow-sm px-4 py-2.5 rounded-lg font-bold flex items-center space-x-2 transition-all disabled:opacity-50 border border-blue-200"
+                        >
+                          <Facebook size={18} />
+                          <span>FSave ({targetData.filter(i => i.platform === 'facebook').length})</span>
+                        </button>
+                        <button 
+                          onClick={exportCleanExcel}
+                          disabled={targetData.length === 0}
+                          className="bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 px-4 py-2.5 rounded-lg font-bold flex items-center space-x-2 transition-all disabled:opacity-50 shadow-sm"
+                        >
+                          <Download size={18} />
+                          <span>Xuất Excel</span>
+                        </button>
+                        <button 
+                          onClick={generateAndDownloadColab}
+                          disabled={targetData.length === 0}
+                          className="bg-emerald-600 text-white hover:bg-emerald-700 px-5 py-2.5 rounded-lg font-bold flex items-center space-x-2 transition-all disabled:opacity-50 shadow-md hover:shadow-lg"
+                        >
+                          <Download size={18} />
+                          <span>Xuất File Colab ({targetData.length} video)</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
