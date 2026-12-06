@@ -84,6 +84,7 @@ export default function App() {
   const [needsCookiesHint, setNeedsCookiesHint] = useState(false);
   const [checkProgress, setCheckProgress] = useState<{ done: number; total: number } | null>(null);
   const [singleDownloadingId, setSingleDownloadingId] = useState<number | null>(null);
+  const [isDownloadingZip, setIsDownloadingZip] = useState(false);
   const [batchJob, setBatchJob] = useState<BatchJobStatus | null>(null);
   const [isStartingBatch, setIsStartingBatch] = useState(false);
   const autoZipDownloadedRef = useRef<string | null>(null);
@@ -95,8 +96,6 @@ export default function App() {
   const isInitialLoadDone = useRef(false);
   const isRemoteApplying = useRef(false);
   const saveSettingsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savePostsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveWorkspaceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -167,12 +166,10 @@ export default function App() {
       await ensureFirebaseAuth();
 
       const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'post_settings', 'template_config');
-      const postsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'post_contents', 'saved_posts');
       const workspaceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'workspace_state', 'saved_data');
 
-      const [settingsSnap, postsSnap, workspaceSnap] = await Promise.all([
+      const [settingsSnap, workspaceSnap] = await Promise.all([
         getDoc(settingsDocRef),
-        getDoc(postsDocRef),
         getDoc(workspaceDocRef)
       ]);
 
@@ -182,27 +179,10 @@ export default function App() {
         const sData = settingsSnap.data();
         if (typeof sData.postTemplate === 'string') setPostTemplate(sData.postTemplate);
         if (Array.isArray(sData.templateKeywords)) setTemplateKeywords(sData.templateKeywords);
-      }
-
-      if (postsSnap.exists()) {
-        const pData = postsSnap.data();
-        if (pData.postContents && typeof pData.postContents === 'object') {
-          setPostContents(pData.postContents);
-        }
-      }
-
-      if (workspaceSnap.exists()) {
+      } else if (workspaceSnap.exists()) {
         const wData = workspaceSnap.data();
-        if (Array.isArray(wData.videoData)) setVideoData(wData.videoData);
-        if (typeof wData.fileName === 'string') setFileName(wData.fileName);
-        if (typeof wData.sheetUrl === 'string') setSheetUrl(wData.sheetUrl);
-        if (typeof wData.rangeFrom === 'number') setRangeFrom(wData.rangeFrom);
-        if (typeof wData.rangeTo === 'number') setRangeTo(wData.rangeTo);
-        if (!settingsSnap.exists() && typeof wData.postTemplate === 'string') setPostTemplate(wData.postTemplate);
-        if (!settingsSnap.exists() && Array.isArray(wData.templateKeywords)) setTemplateKeywords(wData.templateKeywords);
-        if (!postsSnap.exists() && wData.postContents && typeof wData.postContents === 'object') {
-          setPostContents(wData.postContents);
-        }
+        if (typeof wData.postTemplate === 'string') setPostTemplate(wData.postTemplate);
+        if (Array.isArray(wData.templateKeywords)) setTemplateKeywords(wData.templateKeywords);
       }
 
       setTimeout(() => {
@@ -224,42 +204,24 @@ export default function App() {
     connectFirestore();
 
     const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'post_settings', 'template_config');
-    const postsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'post_contents', 'saved_posts');
-    const workspaceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'workspace_state', 'saved_data');
 
-    const unsubSettings = onSnapshot(settingsDocRef, (snap) => {
-      if (!snap.exists() || snap.metadata.hasPendingWrites || !isInitialLoadDone.current) return;
-      const sData = snap.data();
-      isRemoteApplying.current = true;
-      if (typeof sData.postTemplate === 'string') setPostTemplate(sData.postTemplate);
-      if (Array.isArray(sData.templateKeywords)) setTemplateKeywords(sData.templateKeywords);
-      setTimeout(() => { isRemoteApplying.current = false; }, 100);
-    }, () => undefined);
-
-    const unsubPosts = onSnapshot(postsDocRef, (snap) => {
-      if (!snap.exists() || snap.metadata.hasPendingWrites || !isInitialLoadDone.current) return;
-      const pData = snap.data();
-      isRemoteApplying.current = true;
-      if (pData.postContents && typeof pData.postContents === 'object') setPostContents(pData.postContents);
-      setTimeout(() => { isRemoteApplying.current = false; }, 100);
-    }, () => undefined);
-
-    const unsubWorkspace = onSnapshot(workspaceDocRef, (snap) => {
-      if (!snap.exists() || snap.metadata.hasPendingWrites || !isInitialLoadDone.current) return;
-      const wData = snap.data();
-      isRemoteApplying.current = true;
-      if (Array.isArray(wData.videoData)) setVideoData(wData.videoData);
-      if (typeof wData.fileName === 'string') setFileName(wData.fileName);
-      if (typeof wData.sheetUrl === 'string') setSheetUrl(wData.sheetUrl);
-      if (typeof wData.rangeFrom === 'number') setRangeFrom(wData.rangeFrom);
-      if (typeof wData.rangeTo === 'number') setRangeTo(wData.rangeTo);
-      setTimeout(() => { isRemoteApplying.current = false; }, 100);
-    }, () => undefined);
+    const unsubSettings = onSnapshot(
+      settingsDocRef,
+      (snap) => {
+        if (!snap.exists() || snap.metadata.hasPendingWrites || !isInitialLoadDone.current) return;
+        const sData = snap.data();
+        isRemoteApplying.current = true;
+        if (typeof sData.postTemplate === 'string') setPostTemplate(sData.postTemplate);
+        if (Array.isArray(sData.templateKeywords)) setTemplateKeywords(sData.templateKeywords);
+        setTimeout(() => {
+          isRemoteApplying.current = false;
+        }, 100);
+      },
+      () => undefined
+    );
 
     return () => {
       unsubSettings();
-      unsubPosts();
-      unsubWorkspace();
     };
   }, [connectFirestore]);
 
@@ -275,58 +237,53 @@ export default function App() {
     };
   }, [postTemplate, templateKeywords, saveTemplateSettingsNow]);
 
-  useEffect(() => {
-    if (!isInitialLoadDone.current || isRemoteApplying.current) return;
-    setSyncStatus('saving');
-    if (savePostsTimeoutRef.current) clearTimeout(savePostsTimeoutRef.current);
-    savePostsTimeoutRef.current = setTimeout(() => {
-      savePostContentsNow(postContents, false);
-    }, 400);
-    return () => {
-      if (savePostsTimeoutRef.current) clearTimeout(savePostsTimeoutRef.current);
-    };
-  }, [postContents, savePostContentsNow]);
+  // --- Authenticated Fetch Download (prevents __cookie_check.html interstitials) ---
 
-  useEffect(() => {
-    if (!isInitialLoadDone.current || isRemoteApplying.current) return;
-    setSyncStatus('saving');
-    if (saveWorkspaceTimeoutRef.current) clearTimeout(saveWorkspaceTimeoutRef.current);
-    saveWorkspaceTimeoutRef.current = setTimeout(async () => {
+  const downloadBinaryViaFetch = useCallback(
+    async (url: string, fallbackFileName: string) => {
       try {
-        await ensureFirebaseAuth();
-        const workspaceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'workspace_state', 'saved_data');
-        const compactVideoData = videoData.map(({ rawData, ...rest }) => {
-          if (!rawData) return rest;
-          const cleanRaw: Record<string, string> = {};
-          Object.keys(rawData).forEach((k) => {
-            if (!k.startsWith('COL_')) cleanRaw[k] = rawData[k];
-          });
-          return { ...rest, rawData: cleanRaw };
-        });
-        await setDoc(
-          workspaceDocRef,
-          {
-            videoData: compactVideoData,
-            fileName,
-            sheetUrl,
-            rangeFrom,
-            rangeTo,
-            updatedAt: new Date().toISOString()
-          },
-          { merge: true }
-        );
-        setSyncStatus('saved');
-        setFirebaseErrorDetail('');
+        setIsDownloadingZip(true);
+        const res = await fetch(url, { credentials: 'include' });
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+        if (!res.ok || contentType.includes('text/html')) {
+          let errMsg = 'Không thể tải file về máy.';
+          if (contentType.includes('application/json')) {
+            const j = await res.json().catch(() => null);
+            if (j?.error) errMsg = j.error;
+          } else if (contentType.includes('text/html')) {
+            errMsg = 'Trình duyệt chặn tải tự động. Vui lòng bấm nút "Tải lại file .ZIP".';
+          }
+          throw new Error(errMsg);
+        }
+
+        const disposition = res.headers.get('content-disposition') || '';
+        let resolvedName = fallbackFileName;
+        const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        const asciiMatch = disposition.match(/filename="([^"]+)"/i);
+        if (utf8Match?.[1]) {
+          resolvedName = decodeURIComponent(utf8Match[1]);
+        } else if (asciiMatch?.[1]) {
+          resolvedName = asciiMatch[1];
+        }
+
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = resolvedName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
       } catch (err) {
-        setSyncStatus('error');
-        const msg = err instanceof Error ? err.message : 'Lỗi lưu dữ liệu';
-        setFirebaseErrorDetail(msg.includes('permission') ? 'Chưa bật quyền đọc/ghi Firestore Rules' : msg);
+        setError(err instanceof Error ? err.message : 'Lỗi tải file về máy.');
+      } finally {
+        setIsDownloadingZip(false);
       }
-    }, 600);
-    return () => {
-      if (saveWorkspaceTimeoutRef.current) clearTimeout(saveWorkspaceTimeoutRef.current);
-    };
-  }, [videoData, fileName, sheetUrl, rangeFrom, rangeTo]);
+    },
+    []
+  );
 
   // --- Batch Download Polling ---
 
@@ -335,7 +292,9 @@ export default function App() {
 
     const timer = setInterval(async () => {
       try {
-        const res = await fetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/status`);
+        const res = await fetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/status`, {
+          credentials: 'include'
+        });
         if (!res.ok) return;
         const data: BatchJobStatus = await res.json();
         setBatchJob(data);
@@ -346,8 +305,11 @@ export default function App() {
 
         if (data.status === 'completed' && data.zipReady && autoZipDownloadedRef.current !== data.jobId) {
           autoZipDownloadedRef.current = data.jobId;
-          triggerBrowserDownload(`/api/batch/${encodeURIComponent(data.jobId)}/zip`);
-          showToast(`Đã tải & đổi tên xong ${data.completed}/${data.total} video! Đang lưu file .ZIP về máy.`);
+          showToast(`Đã tải & đổi tên xong ${data.completed}/${data.total} video! Đang nén & lưu file .ZIP...`);
+          downloadBinaryViaFetch(
+            `/api/batch/${encodeURIComponent(data.jobId)}/zip`,
+            `Video_Dong_Bo_STT_${rangeFrom}_den_${rangeTo}.zip`
+          );
         } else if (data.status === 'completed' && data.completed === 0) {
           showToast('Chưa có video nào tải thành công. Hãy kiểm tra lại link hoặc nạp Cookies.');
         }
@@ -357,16 +319,7 @@ export default function App() {
     }, 900);
 
     return () => clearInterval(timer);
-  }, [batchJob, showToast]);
-
-  const triggerBrowserDownload = (url: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  };
+  }, [batchJob, rangeFrom, rangeTo, downloadBinaryViaFetch, showToast]);
 
   // --- Import Excel / Google Sheets ---
 
@@ -1195,10 +1148,16 @@ export default function App() {
                       ) : batchJob.zipReady ? (
                         <button
                           type="button"
-                          onClick={() => triggerBrowserDownload(`/api/batch/${encodeURIComponent(batchJob.jobId)}/zip`)}
-                          className="text-blue-600 hover:underline font-semibold"
+                          disabled={isDownloadingZip}
+                          onClick={() =>
+                            downloadBinaryViaFetch(
+                              `/api/batch/${encodeURIComponent(batchJob.jobId)}/zip`,
+                              `Video_Dong_Bo_STT_${rangeFrom}_den_${rangeTo}.zip`
+                            )
+                          }
+                          className="text-blue-600 hover:underline font-semibold disabled:opacity-50"
                         >
-                          Tải lại file .ZIP
+                          {isDownloadingZip ? 'Đang tạo .ZIP...' : 'Tải lại file .ZIP'}
                         </button>
                       ) : null}
                     </div>
@@ -1284,6 +1243,28 @@ export default function App() {
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {videoData.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoData([]);
+                        setFileName('');
+                        setSheetUrl('');
+                        setRangeFrom(1);
+                        setRangeTo(1);
+                        setPostContents({});
+                        setBatchJob(null);
+                        setCheckSummary(null);
+                        setError('');
+                      }}
+                      className="px-3 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      title="Xóa danh sách hiện tại"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa danh sách</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setShowAddRow((v) => !v)}
@@ -1562,8 +1543,9 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        triggerBrowserDownload(
-                                          `/api/batch/${encodeURIComponent(batchJob!.jobId)}/file/${item.id}`
+                                        downloadBinaryViaFetch(
+                                          `/api/batch/${encodeURIComponent(batchJob!.jobId)}/file/${item.id}`,
+                                          `${item.name}.mp4`
                                         )
                                       }
                                       className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline tabular-nums"
