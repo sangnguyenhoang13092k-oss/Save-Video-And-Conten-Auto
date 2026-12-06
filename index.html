@@ -21,5 +21,29 @@
   <body class="bg-[#F3F6FA] text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        if (document.querySelector('script[src*="assets/"]')) return;
+        window.addEventListener('DOMContentLoaded', function () {
+          setTimeout(function () {
+            var root = document.getElementById('root');
+            if (!root || root.childElementCount > 0) return;
+            if (/\.github\.io$/i.test(location.hostname)) {
+              var base = location.pathname.replace(/\/index\.html?$/i, '');
+              if (!base.endsWith('/')) base += '/';
+              if (!/\/docs\/?$/i.test(base)) {
+                fetch(base + 'docs/index.html', { method: 'HEAD' })
+                  .then(function (r) {
+                    if (r.ok) {
+                      location.replace(base + 'docs/' + location.search + location.hash);
+                    }
+                  })
+                  .catch(function () {});
+              }
+            }
+          }, 300);
+        });
+      })();
+    </script>
   </body>
 </html>

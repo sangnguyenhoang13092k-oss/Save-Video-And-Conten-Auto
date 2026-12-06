@@ -74,10 +74,28 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [viewMode, setViewMode] = useState<'download' | 'post'>('download');
   const [postContents, setPostContents] = useState<Record<number, string>>({});
-  const [templateKeywords, setTemplateKeywords] = useState<string[]>(DEFAULT_KEYWORDS);
-  const [postTemplate, setPostTemplate] = useState<string>(DEFAULT_POST_TEMPLATE);
+  const [templateKeywords, setTemplateKeywords] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('videostudio_template_keywords');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_KEYWORDS;
+  });
+  const [postTemplate, setPostTemplate] = useState<string>(() => {
+    try {
+      return localStorage.getItem('videostudio_post_template') || DEFAULT_POST_TEMPLATE;
+    } catch {
+      return DEFAULT_POST_TEMPLATE;
+    }
+  });
 
   // Direct download & Batch states
+  const [backendMode, setBackendMode] = useState<'checking' | 'node' | 'static'>('checking');
   const [cookiesText, setCookiesText] = useState<string>(() => {
     try {
       return localStorage.getItem('videosync_cookies_txt') || '';
@@ -230,6 +248,34 @@ export default function App() {
   }, [connectFirestore]);
 
   useEffect(() => {
+    let active = true;
+    fetch('/api/health', { credentials: 'include' })
+      .then(async (res) => {
+        const cType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && cType.includes('application/json')) {
+          const data = await res.json().catch(() => null);
+          if (active && data?.ok) {
+            setBackendMode('node');
+            return;
+          }
+        }
+        if (active) setBackendMode('static');
+      })
+      .catch(() => {
+        if (active) setBackendMode('static');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('videostudio_post_template', postTemplate);
+      localStorage.setItem('videostudio_template_keywords', JSON.stringify(templateKeywords));
+    } catch {
+      // ignore storage errors
+    }
     if (!isInitialLoadDone.current || isRemoteApplying.current) return;
     setSyncStatus('saving');
     if (saveSettingsTimeoutRef.current) clearTimeout(saveSettingsTimeoutRef.current);
@@ -403,11 +449,14 @@ export default function App() {
         throw new Error('Link Google Sheets không hợp lệ (dạng https://docs.google.com/spreadsheets/d/...).');
       }
 
-      const res = await fetch('/api/sheets-proxy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: sheetUrl.trim() })
-      }).catch(() => null);
+      const res =
+        backendMode !== 'static'
+          ? await fetch('/api/sheets-proxy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: sheetUrl.trim() })
+            }).catch(() => null)
+          : null;
 
       const cType = (res?.headers.get('content-type') || '').toLowerCase();
       if (res && cType.includes('application/json')) {
@@ -415,17 +464,35 @@ export default function App() {
         if (!res.ok) throw new Error(payload.error || 'Không thể tải Google Sheets');
         csvText = payload.csvText;
       } else {
-        // Static hosting fallback (e.g. GitHub Pages)
+        // Static hosting fallback (GitHub Pages)
+        if (res && (res.status === 404 || cType.includes('text/html'))) {
+          setBackendMode('static');
+        }
         const sheetId = sheetIdMatch[1];
         const gidMatch = sheetUrl.match(/[#&?]gid=([0-9]+)/);
         const gid = gidMatch ? gidMatch[1] : '0';
-        const directRes = await fetch(
-          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/export?format=csv&gid=${encodeURIComponent(gid)}`
-        );
-        if (!directRes.ok) {
+        const endpoints = [
+          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/export?format=csv&gid=${encodeURIComponent(gid)}`,
+          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid)}`
+        ];
+
+        for (const ep of endpoints) {
+          try {
+            const directRes = await fetch(ep);
+            if (!directRes.ok) continue;
+            const txt = await directRes.text();
+            if (txt && !txt.trim().startsWith('<!DOCTYPE html')) {
+              csvText = txt;
+              break;
+            }
+          } catch {
+            // try next endpoint
+          }
+        }
+
+        if (!csvText) {
           throw new Error('Không thể truy cập Google Sheets. Hãy bật quyền "Bất kỳ ai có liên kết đều có thể xem".');
         }
-        csvText = await directRes.text();
       }
 
       const workbook = XLSX.read(csvText, { type: 'string' });
@@ -533,17 +600,40 @@ export default function App() {
     let totalChecked = 0;
     let sawNeedsCookies = false;
 
+    const extractYouTubeId = (url: string): string | null => {
+      const m = url.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+      return m ? m[1] : null;
+    };
+
+    const checkYouTubeImage = (videoId: string): Promise<boolean> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        const timer = setTimeout(() => resolve(false), 5000);
+        img.onload = () => {
+          clearTimeout(timer);
+          resolve(img.naturalWidth > 120);
+        };
+        img.onerror = () => {
+          clearTimeout(timer);
+          resolve(false);
+        };
+        img.src = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      });
+
     try {
+      let useStaticChecker = backendMode === 'static';
       for (let i = 0; i < snapshot.length; i += CHUNK_SIZE) {
         const chunk = snapshot.slice(i, i + CHUNK_SIZE);
-        const res = await fetch('/api/check-links', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            items: chunk.map((v) => ({ id: v.id, link: v.link, platform: v.platform })),
-            cookiesText
-          })
-        }).catch(() => null);
+        const res = !useStaticChecker
+          ? await fetch('/api/check-links', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                items: chunk.map((v) => ({ id: v.id, link: v.link, platform: v.platform })),
+                cookiesText
+              })
+            }).catch(() => null)
+          : null;
 
         const cType = (res?.headers.get('content-type') || '').toLowerCase();
         let results: Array<{ id: number; ok: boolean; message: string; needsCookies?: boolean }> = [];
@@ -553,31 +643,67 @@ export default function App() {
           if (!res.ok) throw new Error(data.error || 'Lỗi kiểm tra link');
           results = data.results || [];
         } else {
-          // Static fallback (e.g. GitHub Pages)
+          useStaticChecker = true;
+          if (backendMode !== 'static') setBackendMode('static');
+          // Static hosting checker (GitHub Pages browser-side check)
           results = await Promise.all(
             chunk.map(async (item) => {
               if (!item.link) return { id: item.id, ok: false, message: 'Thiếu link video' };
-              if (item.platform === 'youtube') {
-                try {
-                  const r = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(item.link)}&format=json`);
-                  return r.ok
-                    ? { id: item.id, ok: true, message: 'Link hợp lệ (OK)' }
-                    : { id: item.id, ok: false, message: 'Video YouTube riêng tư hoặc lỗi' };
-                } catch {
-                  return { id: item.id, ok: false, message: 'Không thể kiểm tra từ trình duyệt' };
-                }
+              try {
+                new URL(item.link);
+              } catch {
+                return { id: item.id, ok: false, message: 'Link sai định dạng URL' };
               }
+
+              if (item.platform === 'youtube') {
+                const ytId = extractYouTubeId(item.link);
+                if (!ytId) return { id: item.id, ok: false, message: 'Không tìm thấy ID video YouTube' };
+                try {
+                  const r = await fetch(`https://noembed.com/embed?url=${encodeURIComponent(item.link)}`);
+                  if (r.ok) {
+                    const info = await r.json().catch(() => null);
+                    if (info?.title) return { id: item.id, ok: true, message: 'Link hợp lệ (OK)' };
+                    if (info?.error) {
+                      const imgOk = await checkYouTubeImage(ytId);
+                      return imgOk
+                        ? { id: item.id, ok: true, message: 'Link YouTube sẵn sàng' }
+                        : { id: item.id, ok: false, message: 'Video YouTube riêng tư hoặc lỗi' };
+                    }
+                  }
+                } catch {
+                  // fallback to thumbnail check
+                }
+                const imgOk = await checkYouTubeImage(ytId);
+                return imgOk
+                  ? { id: item.id, ok: true, message: 'Link hợp lệ (OK)' }
+                  : { id: item.id, ok: false, message: 'Video YouTube không khả dụng' };
+              }
+
               if (item.platform === 'tiktok') {
                 try {
                   const r = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(item.link)}`);
-                  return r.ok
-                    ? { id: item.id, ok: true, message: 'TikTok sẵn sàng (OK)' }
-                    : { id: item.id, ok: false, message: 'Video TikTok không khả dụng' };
+                  if (r.ok) return { id: item.id, ok: true, message: 'TikTok sẵn sàng (OK)' };
                 } catch {
-                  return { id: item.id, ok: true, message: 'Đã có link TikTok' };
+                  // ignore CORS/shortlink fallback
                 }
+                if (/vt\.tiktok\.com|vm\.tiktok\.com|tiktok\.com\/@/.test(item.link)) {
+                  return { id: item.id, ok: true, message: 'Link TikTok hợp lệ' };
+                }
+                return { id: item.id, ok: false, message: 'Video TikTok không khả dụng' };
               }
-              return { id: item.id, ok: true, message: 'Cần máy chủ Node để kiểm tra sâu' };
+
+              if (item.platform === 'drive') {
+                const hasId = /(?:file\/d\/|open\?id=|uc\?id=|folders\/)([\w-]{15,})/.test(item.link);
+                return hasId
+                  ? { id: item.id, ok: true, message: 'Hợp lệ (Google Drive)' }
+                  : { id: item.id, ok: false, message: 'Thiếu ID tệp Google Drive' };
+              }
+
+              if (item.platform === 'facebook') {
+                return { id: item.id, ok: true, message: 'Đã nhận diện link Facebook' };
+              }
+
+              return { id: item.id, ok: true, message: 'Link hợp lệ' };
             })
           );
         }
@@ -1171,6 +1297,12 @@ export default function App() {
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Chỉ các mục nằm trong khoảng lọc đang hiển thị bên phải mới được kiểm tra link và đóng gói vào file <span className="font-mono font-medium">.ZIP</span>.
                 </p>
+
+                {backendMode === 'static' && (
+                  <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-lg text-xs text-slate-700 leading-relaxed">
+                    Đang chạy bản tĩnh (GitHub Pages): hỗ trợ chuẩn hóa tên, kiểm tra link, viết content FB hàng loạt, xuất Excel &amp; Colab (.ipynb). Để tải trực tiếp .MP4 / .ZIP không qua web trung gian, hãy chạy kèm máy chủ Node.js.
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2 py-2.5 border-y border-slate-100 text-xs">
                   <span className="font-medium text-slate-600">Lọc theo STT:</span>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VideoStudio &amp; Conten — Tải, Đổi Tên Video &amp; Viết Content Hàng Loạt</title>
+    <meta name="description" content="Công cụ tự động chuẩn hóa tên thí sinh, tải video trực tiếp từ YouTube, TikTok, Facebook, Google Drive không qua web trung gian và tạo bài đăng hàng loạt." />
+    <meta property="og:title" content="VideoStudio &amp; Conten — Tải, Đổi Tên Video &amp; Viết Content Hàng Loạt" />
+    <meta property="og:description" content="Công cụ tự động chuẩn hóa tên thí sinh, tải video trực tiếp từ YouTube, TikTok, Facebook, Google Drive không qua web trung gian và tạo bài đăng hàng loạt." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 10.5A2.5 2.5 0 0 1 11.5 8h7A2.5 2.5 0 0 1 21 10.5v11a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 9 21.5v-11Zm13 3.2 4.3-2.5a1 1 0 0 1 1.5.86v7.88a1 1 0 0 1-1.5.86L22 18.3v-4.6Z' fill='%23ffffff'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="./assets/index-kWR482tQ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-ZdOSD9Cp.css">
+  </head>
+  <body class="bg-[#F3F6FA] text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900">
+    <div id="root"></div>
+    <script>
+      (function () {
+        if (document.querySelector('script[src*="assets/"]')) return;
+        window.addEventListener('DOMContentLoaded', function () {
+          setTimeout(function () {
+            var root = document.getElementById('root');
+            if (!root || root.childElementCount > 0) return;
+            if (/\.github\.io$/i.test(location.hostname)) {
+              var base = location.pathname.replace(/\/index\.html?$/i, '');
+              if (!base.endsWith('/')) base += '/';
+              if (!/\/docs\/?$/i.test(base)) {
+                fetch(base + 'docs/index.html', { method: 'HEAD' })
+                  .then(function (r) {
+                    if (r.ok) {
+                      location.replace(base + 'docs/' + location.search + location.hash);
+                    }
+                  })
+                  .catch(function () {});
+              }
+            }
+          }, 300);
+        });
+      })();
+    </script>
+  </body>
+</html>

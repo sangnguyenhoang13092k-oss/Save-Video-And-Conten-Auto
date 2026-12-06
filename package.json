@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:gh": "vite build --outDir docs && node -e \"const fs=require('fs');fs.rmSync('docs/assets/aistudio',{recursive:true,force:true});fs.writeFileSync('docs/.nojekyll','')\"",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

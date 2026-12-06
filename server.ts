@@ -888,6 +888,10 @@ async function startServer() {
 
   ensureYtDlp().catch((err) => console.warn('yt-dlp pre-warm notice:', err));
 
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, mode: 'node' });
+  });
+
   // 1. Google Sheets CSV Proxy
   app.post('/api/sheets-proxy', async (req: Request, res: Response) => {
     try {
