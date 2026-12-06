@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import JSZip from 'jszip';
 import {
   AlertTriangle,
   Check,
@@ -44,6 +45,29 @@ import { CookiesModal } from './components/CookiesModal';
 import { FirebaseHelpModal } from './components/FirebaseHelpModal';
 
 type FilterKind = 'all' | 'social' | 'youtube' | 'tiktok' | 'facebook' | 'drive' | 'error';
+
+class StaticHostError extends Error {
+  constructor(message = 'Trang tĩnh (GitHub Pages) chưa kết nối máy chủ Node.js.') {
+    super(message);
+    this.name = 'StaticHostError';
+  }
+}
+
+async function safeParseJson<T = Record<string, unknown>>(res: Response): Promise<T> {
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('Máy chủ không phản hồi dữ liệu.');
+  }
+  if (trimmed.startsWith('<')) {
+    throw new StaticHostError();
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error('Dữ liệu phản hồi từ máy chủ không hợp lệ.');
+  }
+}
 
 export default function App() {
   const [videoData, setVideoData] = useState<VideoItem[]>([]);
@@ -96,6 +120,21 @@ export default function App() {
 
   // Direct download & Batch states
   const [backendMode, setBackendMode] = useState<'checking' | 'node' | 'static'>('checking');
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('videostudio_api_base') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [serverUrlInput, setServerUrlInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('videostudio_api_base') || 'http://localhost:3000';
+    } catch {
+      return 'http://localhost:3000';
+    }
+  });
+  const [isConnectingServer, setIsConnectingServer] = useState(false);
   const [cookiesText, setCookiesText] = useState<string>(() => {
     try {
       return localStorage.getItem('videosync_cookies_txt') || '';
@@ -247,27 +286,101 @@ export default function App() {
     };
   }, [connectFirestore]);
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/health', { credentials: 'include' })
-      .then(async (res) => {
-        const cType = (res.headers.get('content-type') || '').toLowerCase();
-        if (res.ok && cType.includes('application/json')) {
-          const data = await res.json().catch(() => null);
-          if (active && data?.ok) {
-            setBackendMode('node');
-            return;
-          }
-        }
-        if (active) setBackendMode('static');
-      })
-      .catch(() => {
-        if (active) setBackendMode('static');
+  const resolveApiUrl = useCallback(
+    (path: string, baseOverride?: string) => {
+      const base = (baseOverride !== undefined ? baseOverride : apiBaseUrl).replace(/\/+$/, '');
+      return `${base}${path}`;
+    },
+    [apiBaseUrl]
+  );
+
+  const apiFetch = useCallback(
+    (path: string, init?: RequestInit, baseOverride?: string) => {
+      const base = (baseOverride !== undefined ? baseOverride : apiBaseUrl).replace(/\/+$/, '');
+      return fetch(`${base}${path}`, {
+        ...init,
+        credentials: base ? 'omit' : 'include'
       });
-    return () => {
-      active = false;
+    },
+    [apiBaseUrl]
+  );
+
+  const probeBackend = useCallback(async (manualBase?: string, notify = false): Promise<boolean> => {
+    const checkCandidate = async (candidate: string): Promise<boolean> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1800);
+      try {
+        const base = candidate.replace(/\/+$/, '');
+        const res = await fetch(`${base}/api/health`, {
+          credentials: base ? 'omit' : 'include',
+          signal: controller.signal
+        });
+        if (!res.ok) return false;
+        const data = await safeParseJson<{ ok?: boolean; mode?: string }>(res);
+        return Boolean(data?.ok);
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
     };
-  }, []);
+
+    if (manualBase !== undefined) {
+      const clean = manualBase.trim().replace(/\/+$/, '');
+      setIsConnectingServer(true);
+      const ok = await checkCandidate(clean);
+      setIsConnectingServer(false);
+      if (ok) {
+        setApiBaseUrl(clean);
+        setBackendMode('node');
+        try {
+          if (clean) localStorage.setItem('videostudio_api_base', clean);
+          else localStorage.removeItem('videostudio_api_base');
+        } catch {
+          // ignore storage errors
+        }
+        if (notify) showToast(`Đã kết nối máy chủ tải video: ${clean || window.location.origin}`);
+        return true;
+      }
+      if (notify) {
+        setError(`Không kết nối được tới "${clean || 'máy chủ hiện tại'}". Hãy chắc chắn đã chạy npm run dev trên máy chủ đó.`);
+      }
+      return false;
+    }
+
+    // Auto-probe: same-origin first -> saved server -> localhost:3000
+    if (await checkCandidate('')) {
+      setApiBaseUrl('');
+      setBackendMode('node');
+      return true;
+    }
+
+    let saved = '';
+    try {
+      saved = (localStorage.getItem('videostudio_api_base') || '').trim().replace(/\/+$/, '');
+    } catch {
+      saved = '';
+    }
+    if (saved && (await checkCandidate(saved))) {
+      setApiBaseUrl(saved);
+      setBackendMode('node');
+      return true;
+    }
+
+    if (await checkCandidate('http://localhost:3000')) {
+      setApiBaseUrl('http://localhost:3000');
+      setServerUrlInput('http://localhost:3000');
+      setBackendMode('node');
+      return true;
+    }
+
+    setBackendMode('static');
+    return false;
+  }, [showToast]);
+
+  useEffect(() => {
+    probeBackend();
+  }, [probeBackend]);
 
   useEffect(() => {
     try {
@@ -289,16 +402,20 @@ export default function App() {
 
   // --- Authenticated Fetch Download (prevents __cookie_check.html interstitials) ---
 
-  const downloadBinaryViaFetch = useCallback(async (url: string, fallbackFileName: string) => {
+  const downloadBinaryViaFetch = useCallback(async (pathOrUrl: string, fallbackFileName: string) => {
     try {
       setIsDownloadingZip(true);
-      const res = await fetch(url, { credentials: 'include' });
+      const isAbsolute = /^https?:\/\//i.test(pathOrUrl);
+      const targetUrl = isAbsolute ? pathOrUrl : resolveApiUrl(pathOrUrl);
+      const res = await fetch(targetUrl, {
+        credentials: !isAbsolute && !apiBaseUrl ? 'include' : 'omit'
+      });
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
 
       if (!res.ok || contentType.includes('text/html')) {
         let errMsg = 'Không thể tải file về máy.';
         if (contentType.includes('application/json')) {
-          const j = await res.json().catch(() => null);
+          const j = await safeParseJson<{ error?: string }>(res).catch(() => null);
           if (j?.error) errMsg = j.error;
         } else if (contentType.includes('text/html')) {
           errMsg = 'Trình duyệt chặn tải tự động. Vui lòng bấm nút "Tải lại file .ZIP".';
@@ -330,7 +447,7 @@ export default function App() {
     } finally {
       setIsDownloadingZip(false);
     }
-  }, []);
+  }, [apiBaseUrl, resolveApiUrl]);
 
   // --- Filtered & Selected Items (Unselected/filtered-out rows are HIDDEN) ---
 
@@ -363,15 +480,13 @@ export default function App() {
   // --- Batch Download Polling ---
 
   useEffect(() => {
-    if (!batchJob || batchJob.status !== 'running') return;
+    if (!batchJob || batchJob.status !== 'running' || batchJob.jobId.startsWith('browser-')) return;
 
     const timer = setInterval(async () => {
       try {
-        const res = await fetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/status`, {
-          credentials: 'include'
-        });
+        const res = await apiFetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/status`);
         if (!res.ok) return;
-        const data: BatchJobStatus = await res.json();
+        const data = await safeParseJson<BatchJobStatus>(res);
         setBatchJob(data);
 
         if (data.items.some((it) => /cookies|xác minh|riêng tư/i.test(it.message))) {
@@ -394,7 +509,7 @@ export default function App() {
     }, 900);
 
     return () => clearInterval(timer);
-  }, [batchJob, rangeFrom, rangeTo, downloadBinaryViaFetch, showToast]);
+  }, [batchJob, rangeFrom, rangeTo, apiFetch, downloadBinaryViaFetch, showToast]);
 
   // --- Import Excel / Google Sheets ---
 
@@ -449,25 +564,33 @@ export default function App() {
         throw new Error('Link Google Sheets không hợp lệ (dạng https://docs.google.com/spreadsheets/d/...).');
       }
 
-      const res =
-        backendMode !== 'static'
-          ? await fetch('/api/sheets-proxy', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url: sheetUrl.trim() })
-            }).catch(() => null)
-          : null;
+      let fetchedFromProxy = false;
+      if (backendMode !== 'static') {
+        const res = await apiFetch('/api/sheets-proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: sheetUrl.trim() })
+        }).catch(() => null);
 
-      const cType = (res?.headers.get('content-type') || '').toLowerCase();
-      if (res && cType.includes('application/json')) {
-        const payload = await res.json();
-        if (!res.ok) throw new Error(payload.error || 'Không thể tải Google Sheets');
-        csvText = payload.csvText;
-      } else {
-        // Static hosting fallback (GitHub Pages)
-        if (res && (res.status === 404 || cType.includes('text/html'))) {
-          setBackendMode('static');
+        if (res) {
+          try {
+            const payload = await safeParseJson<{ csvText?: string; error?: string }>(res);
+            if (!res.ok) throw new Error(payload.error || 'Không thể tải Google Sheets');
+            if (payload.csvText) {
+              csvText = payload.csvText;
+              fetchedFromProxy = true;
+            }
+          } catch (proxyErr) {
+            if (!(proxyErr instanceof StaticHostError)) {
+              throw proxyErr;
+            }
+            setBackendMode('static');
+          }
         }
+      }
+
+      if (!fetchedFromProxy) {
+        // Static hosting fallback (GitHub Pages)
         const sheetId = sheetIdMatch[1];
         const gidMatch = sheetUrl.match(/[#&?]gid=([0-9]+)/);
         const gid = gidMatch ? gidMatch[1] : '0';
@@ -625,7 +748,7 @@ export default function App() {
       for (let i = 0; i < snapshot.length; i += CHUNK_SIZE) {
         const chunk = snapshot.slice(i, i + CHUNK_SIZE);
         const res = !useStaticChecker
-          ? await fetch('/api/check-links', {
+          ? await apiFetch('/api/check-links', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -635,14 +758,24 @@ export default function App() {
             }).catch(() => null)
           : null;
 
-        const cType = (res?.headers.get('content-type') || '').toLowerCase();
-        let results: Array<{ id: number; ok: boolean; message: string; needsCookies?: boolean }> = [];
+        let results: Array<{ id: number; ok: boolean; message: string; needsCookies?: boolean }> | null = null;
+        if (res) {
+          try {
+            const data = await safeParseJson<{
+              results?: Array<{ id: number; ok: boolean; message: string; needsCookies?: boolean }>;
+              error?: string;
+            }>(res);
+            if (!res.ok) throw new Error(data.error || 'Lỗi kiểm tra link');
+            results = data.results || [];
+          } catch (checkErr) {
+            if (!(checkErr instanceof StaticHostError)) {
+              throw checkErr;
+            }
+            results = null;
+          }
+        }
 
-        if (res && cType.includes('application/json')) {
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Lỗi kiểm tra link');
-          results = data.results || [];
-        } else {
+        if (!results) {
           useStaticChecker = true;
           if (backendMode !== 'static') setBackendMode('static');
           // Static hosting checker (GitHub Pages browser-side check)
@@ -770,46 +903,87 @@ export default function App() {
 
   // --- Direct 1-Click Single Video Download ---
 
+  const fetchTikTokDirectBlob = async (url: string): Promise<Blob> => {
+    const apiRes = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`);
+    const info = await safeParseJson<{ code?: number; msg?: string; data?: { hdplay?: string; play?: string } }>(apiRes);
+    const mediaUrl = info?.data?.hdplay || info?.data?.play;
+    if (!mediaUrl) {
+      throw new Error(info?.msg || 'Không lấy được liên kết tải TikTok trực tiếp.');
+    }
+    const vidRes = await fetch(mediaUrl);
+    if (!vidRes.ok) {
+      throw new Error('Không thể tải luồng video từ TikTok CDN.');
+    }
+    return await vidRes.blob();
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+  };
+
   const handleDirectSingleDownload = async (item: VideoItem) => {
     if (!item.link) return;
     setSingleDownloadingId(item.id);
     setError('');
 
     try {
-      const res = await fetch('/api/download-single', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: item.link,
-          filename: item.name,
-          cookiesText
-        })
-      });
+      if (backendMode !== 'static') {
+        try {
+          const res = await apiFetch('/api/download-single', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: item.link,
+              filename: item.name,
+              cookiesText
+            })
+          });
 
-      const cType = (res.headers.get('content-type') || '').toLowerCase();
-      if (res.status === 404 || cType.includes('text/html')) {
-        throw new Error('Trang tĩnh (GitHub Pages) chưa có máy chủ tải video. Hãy dùng nút "Colab (.ipynb)" hoặc chạy bản Node server.');
+          const cType = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.status === 404 || res.status === 405 || cType.includes('text/html')) {
+            throw new StaticHostError();
+          }
+          if (!res.ok) {
+            const errData = await safeParseJson<{ error?: string }>(res).catch(() => ({ error: 'Không thể tải video' }));
+            throw new Error(errData.error || 'Lỗi tải video');
+          }
+
+          const blob = await res.blob();
+          triggerBlobDownload(blob, `${item.name}.mp4`);
+          setVideoData((prev) =>
+            prev.map((v) => (v.id === item.id ? { ...v, status: 'ok', message: 'Đã tải xong' } : v))
+          );
+          showToast(`Đã tải & đổi tên xong: ${item.name}.mp4`);
+          return;
+        } catch (innerErr) {
+          if (!(innerErr instanceof StaticHostError)) {
+            throw innerErr;
+          }
+          setBackendMode('static');
+        }
       }
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({ error: 'Không thể tải video' }));
-        throw new Error(errData.error || 'Lỗi tải video');
+      // Static mode (GitHub Pages without Node.js server)
+      if (item.platform === 'tiktok') {
+        const blob = await fetchTikTokDirectBlob(item.link);
+        triggerBlobDownload(blob, `${item.name}.mp4`);
+        setVideoData((prev) =>
+          prev.map((v) => (v.id === item.id ? { ...v, status: 'ok', message: 'Đã tải xong' } : v))
+        );
+        showToast(`Đã tải & đổi tên xong: ${item.name}.mp4`);
+        return;
       }
 
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = `${item.name}.mp4`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
-
-      setVideoData((prev) =>
-        prev.map((v) => (v.id === item.id ? { ...v, status: 'ok', message: 'Đã tải xong' } : v))
+      throw new Error(
+        'Trình duyệt tĩnh trên GitHub Pages bị chặn CORS với YouTube/Facebook/Drive. Hãy kết nối máy chủ Node.js (chạy npm run dev ở cổng 3000) hoặc bấm "Tải kịch bản Colab (.ipynb)".'
       );
-      showToast(`Đã tải & đổi tên xong: ${item.name}.mp4`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Không thể tải video';
       if (/cookies|xác minh|riêng tư/i.test(msg)) {
@@ -826,6 +1000,116 @@ export default function App() {
 
   // --- Direct 1-Click Batch Download & Zip (ONLY filteredData!) ---
 
+  const runBrowserBatchDownload = async (itemsToProcess: VideoItem[]) => {
+    const jobId = `browser-${Date.now()}`;
+    const initialItems: BatchItemState[] = itemsToProcess.map((it) => ({
+      id: it.id,
+      name: it.name,
+      link: it.link,
+      platform: it.platform,
+      status: it.link.trim() ? 'queued' : 'skipped',
+      progress: 0,
+      message: it.link.trim() ? 'Chờ tải' : 'Thiếu link'
+    }));
+
+    setBatchJob({
+      jobId,
+      status: 'running',
+      overallProgress: 0,
+      total: itemsToProcess.length,
+      completed: 0,
+      failed: 0,
+      zipReady: false,
+      items: initialItems
+    });
+
+    const zip = new JSZip();
+    let completed = 0;
+    let failed = 0;
+    const states = [...initialItems];
+
+    for (let idx = 0; idx < itemsToProcess.length; idx++) {
+      const item = itemsToProcess[idx];
+      if (!item.link.trim()) continue;
+
+      if (item.platform !== 'tiktok') {
+        failed++;
+        states[idx] = {
+          ...states[idx],
+          status: 'error',
+          progress: 0,
+          message: 'Cần Node.js hoặc Colab'
+        };
+      } else {
+        states[idx] = { ...states[idx], status: 'downloading', progress: 35, message: 'Đang tải TikTok...' };
+        setBatchJob({
+          jobId,
+          status: 'running',
+          overallProgress: Math.round(((completed + failed) / itemsToProcess.length) * 100),
+          total: itemsToProcess.length,
+          completed,
+          failed,
+          zipReady: false,
+          items: [...states]
+        });
+
+        try {
+          const blob = await fetchTikTokDirectBlob(item.link);
+          zip.file(`${item.name}.mp4`, blob);
+          completed++;
+          states[idx] = {
+            ...states[idx],
+            status: 'done',
+            progress: 100,
+            message: 'Hoàn tất',
+            fileSize: blob.size,
+            fileName: `${item.name}.mp4`
+          };
+        } catch (err) {
+          failed++;
+          states[idx] = {
+            ...states[idx],
+            status: 'error',
+            progress: 0,
+            message: err instanceof Error ? err.message : 'Lỗi tải TikTok'
+          };
+        }
+      }
+
+      setBatchJob({
+        jobId,
+        status: 'running',
+        overallProgress: Math.round(((completed + failed) / itemsToProcess.length) * 100),
+        total: itemsToProcess.length,
+        completed,
+        failed,
+        zipReady: false,
+        items: [...states]
+      });
+    }
+
+    if (completed > 0) {
+      const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+      triggerBlobDownload(zipBlob, `Video_Dong_Bo_STT_${rangeFrom}_den_${rangeTo}.zip`);
+      showToast(`Đã tải & đóng gói ${completed}/${itemsToProcess.length} video TikTok thành file .ZIP!`);
+    } else {
+      setError(
+        'Các video đã lọc thuộc YouTube/Facebook/Drive nên trình duyệt tĩnh bị chặn CORS. Hãy mở kết nối máy chủ Node.js (npm run dev ở cổng 3000) hoặc bấm "Tải kịch bản Colab (.ipynb)".'
+      );
+    }
+
+    setBatchJob({
+      jobId,
+      status: 'completed',
+      overallProgress: 100,
+      total: itemsToProcess.length,
+      completed,
+      failed,
+      zipReady: false,
+      items: [...states]
+    });
+  };
+
   const handleStartBatchDownload = async () => {
     const validItems = filteredData.filter((i) => i.link.trim() !== '');
     if (validItems.length === 0) {
@@ -838,33 +1122,43 @@ export default function App() {
     autoZipDownloadedRef.current = null;
 
     try {
-      const res = await fetch('/api/batch/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          items: filteredData.map((i) => ({ id: i.id, name: i.name, link: i.link })),
-          rangeFrom,
-          rangeTo,
-          cookiesText
-        })
-      });
+      if (backendMode !== 'static') {
+        try {
+          const res = await apiFetch('/api/batch/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              items: filteredData.map((i) => ({ id: i.id, name: i.name, link: i.link })),
+              rangeFrom,
+              rangeTo,
+              cookiesText
+            })
+          });
 
-      const cType = (res.headers.get('content-type') || '').toLowerCase();
-      if (res.status === 404 || cType.includes('text/html')) {
-        throw new Error('Trang tĩnh (GitHub Pages) chưa có máy chủ tải video. Hãy dùng "Colab (.ipynb)" hoặc chạy bản Node server.');
+          if (res.status === 404 || res.status === 405) {
+            throw new StaticHostError();
+          }
+
+          const data = await safeParseJson<{ jobId: string; error?: string }>(res);
+          if (!res.ok) throw new Error(data.error || 'Không thể bắt đầu tải hàng loạt');
+
+          const statusRes = await apiFetch(`/api/batch/${encodeURIComponent(data.jobId)}/status`);
+          if (statusRes.ok) {
+            const statusData = await safeParseJson<BatchJobStatus>(statusRes);
+            setBatchJob(statusData);
+          }
+          showToast(`Bắt đầu tải đồng bộ ${validItems.length} video đã chọn...`);
+          return;
+        } catch (innerErr) {
+          if (!(innerErr instanceof StaticHostError)) {
+            throw innerErr;
+          }
+          setBackendMode('static');
+        }
       }
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể bắt đầu tải hàng loạt');
-
-      const statusRes = await fetch(`/api/batch/${encodeURIComponent(data.jobId)}/status`, {
-        credentials: 'include'
-      });
-      if (statusRes.ok) {
-        const statusData: BatchJobStatus = await statusRes.json();
-        setBatchJob(statusData);
-      }
-      showToast(`Bắt đầu tải đồng bộ ${validItems.length} video đã chọn...`);
+      // Static mode fallback (GitHub Pages)
+      await runBrowserBatchDownload(filteredData);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi khởi chạy tải hàng loạt.');
     } finally {
@@ -874,7 +1168,9 @@ export default function App() {
 
   const handleCancelBatch = async () => {
     if (!batchJob) return;
-    await fetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/cancel`, { method: 'POST' });
+    if (!batchJob.jobId.startsWith('browser-')) {
+      await apiFetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/cancel`, { method: 'POST' }).catch(() => null);
+    }
     setBatchJob((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
     showToast('Đã hủy tiến trình tải hàng loạt.');
   };
@@ -1299,8 +1595,48 @@ export default function App() {
                 </p>
 
                 {backendMode === 'static' && (
-                  <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-lg text-xs text-slate-700 leading-relaxed">
-                    Đang chạy bản tĩnh (GitHub Pages): hỗ trợ chuẩn hóa tên, kiểm tra link, viết content FB hàng loạt, xuất Excel &amp; Colab (.ipynb). Để tải trực tiếp .MP4 / .ZIP không qua web trung gian, hãy chạy kèm máy chủ Node.js.
+                  <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-lg text-xs text-slate-700 space-y-2 leading-relaxed">
+                    <p>
+                      Đang chạy bản tĩnh: hỗ trợ nạp Sheets/Excel, chuẩn hóa tên, kiểm tra link, tải TikTok (.ZIP), viết content FB &amp; xuất Colab (.ipynb). Để tải trực tiếp YouTube/FB/Drive, hãy chạy <span className="font-mono font-semibold">npm run dev</span> rồi kết nối máy chủ:
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        value={serverUrlInput}
+                        onChange={(e) => setServerUrlInput(e.target.value)}
+                        placeholder="http://localhost:3000"
+                        className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-white border border-blue-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={isConnectingServer}
+                        onClick={() => probeBackend(serverUrlInput, true)}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-md whitespace-nowrap transition-colors"
+                      >
+                        {isConnectingServer ? 'Đang nối...' : 'Kết nối'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {backendMode === 'node' && apiBaseUrl && (
+                  <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between gap-2">
+                    <span className="truncate font-mono">Đã nối máy chủ: {apiBaseUrl}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiBaseUrl('');
+                        setBackendMode('static');
+                        try {
+                          localStorage.removeItem('videostudio_api_base');
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="text-emerald-700 hover:underline font-semibold shrink-0"
+                    >
+                      Ngắt
+                    </button>
                   </div>
                 )}
 
