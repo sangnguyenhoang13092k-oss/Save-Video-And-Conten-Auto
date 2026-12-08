@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+desktop/node_modules/
+desktop/dist-web/
+desktop/dist-server/
+desktop/resources/bin/
+desktop/resources/icon.ico
+release/

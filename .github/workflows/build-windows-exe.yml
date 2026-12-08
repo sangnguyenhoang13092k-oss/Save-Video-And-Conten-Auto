@@ -1,0 +1,46 @@
+name: Build Windows Installer (.exe)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Windows NSIS .exe installer
+        shell: powershell
+        run: ./scripts/build-windows-exe.ps1
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoStudio-Conten-Windows-Setup
+          path: release/*.exe
+          if-no-files-found: error
+
+      - name: Publish latest Windows Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = Get-ChildItem -Path release -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { exit 1 }
+          gh release delete desktop-latest --yes 2>$null
+          gh release create desktop-latest $exe.FullName `
+            --title "VideoStudio & Conten — Bản Cài Đặt Windows (.EXE)" `
+            --notes "Bộ cài đặt trọn gói cho Windows 10/11 (đã tích hợp sẵn yt-dlp, ffmpeg, deno và trình đăng nhập lấy Cookies tự động)." `
+            --latest

@@ -20,39 +20,119 @@ const { ZipArchive } = require('archiver') as {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const DEFAULT_PORT = Number(process.env.PORT || 3000);
+const IS_WINDOWS = process.platform === 'win32';
 const TEMP_ROOT = path.resolve(os.tmpdir(), 'videosync-jobs');
-const BIN_DIR = path.resolve(os.tmpdir(), 'videosync-bin');
-const YT_DLP_PATH = path.resolve(BIN_DIR, 'yt-dlp');
-const FFMPEG_PATH = '/usr/bin/ffmpeg';
+let customBinDir = process.env.VIDEOSTUDIO_BIN_DIR ? path.resolve(process.env.VIDEOSTUDIO_BIN_DIR) : '';
+
+function getBinDir(): string {
+  if (customBinDir && fs.existsSync(customBinDir)) return customBinDir;
+  return path.resolve(os.tmpdir(), 'videosync-bin');
+}
+
+function getYtDlpPath(): string {
+  const exeName = IS_WINDOWS ? 'yt-dlp.exe' : 'yt-dlp';
+  const dir = getBinDir();
+  const candidate = path.resolve(dir, exeName);
+  if (fs.existsSync(candidate)) return candidate;
+  return candidate;
+}
+
+function getFfmpegPath(): string {
+  const exeName = IS_WINDOWS ? 'ffmpeg.exe' : 'ffmpeg';
+  const dir = getBinDir();
+  const bundled = path.resolve(dir, exeName);
+  if (fs.existsSync(bundled)) return bundled;
+  if (!IS_WINDOWS && fs.existsSync('/usr/bin/ffmpeg')) return '/usr/bin/ffmpeg';
+  return '';
+}
+
+function getDenoPath(): string {
+  const exeName = IS_WINDOWS ? 'deno.exe' : 'deno';
+  const dir = getBinDir();
+  const bundled = path.resolve(dir, exeName);
+  if (fs.existsSync(bundled)) return bundled;
+  return '';
+}
 
 fs.mkdirSync(TEMP_ROOT, { recursive: true });
-fs.mkdirSync(BIN_DIR, { recursive: true });
+fs.mkdirSync(getBinDir(), { recursive: true });
 
 let ytDlpReadyPromise: Promise<string> | null = null;
 
+function patchYtDlpYoutubeBug(binPath: string): Promise<void> {
+  if (IS_WINDOWS || binPath.toLowerCase().endsWith('.exe')) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const pyScript = `
+import zipfile, os
+p = ${JSON.stringify(binPath)}
+with open(p, 'rb') as f:
+    raw = f.read()
+idx = raw.find(b'PK\\x03\\x04')
+if idx < 0:
+    raise SystemExit(0)
+shebang = raw[:idx]
+needle = b"            player_ytcfg = webpage_ytcfg if client == webpage_client else {}\\n            if 'configs' not in self._configuration_arg('player_skip') and client != webpage_client:"
+repl = b"            player_ytcfg = webpage_ytcfg if client == webpage_client else {}\\n            new_player_ytcfg = player_ytcfg\\n            if 'configs' not in self._configuration_arg('player_skip') and client != webpage_client:"
+with zipfile.ZipFile(p, 'r') as zin:
+    name = 'yt_dlp/extractor/youtube/_video.py'
+    if name not in zin.namelist():
+        raise SystemExit(0)
+    code = zin.read(name)
+    if b'new_player_ytcfg = player_ytcfg' in code or needle not in code:
+        raise SystemExit(0)
+    patched = code.replace(needle, repl, 1)
+    tmp = p + '.tmp'
+    with open(tmp, 'wb') as fout:
+        fout.write(shebang)
+        with zipfile.ZipFile(fout, 'w') as zout:
+            for item in zin.infolist():
+                data = patched if item.filename == name else zin.read(item.filename)
+                zout.writestr(item, data)
+os.replace(tmp, p)
+os.chmod(p, 0o755)
+`;
+    const proc = spawn('python3', ['-c', pyScript], { shell: false });
+    proc.on('error', () => resolve());
+    proc.on('close', () => resolve());
+  });
+}
+
 async function ensureYtDlp(): Promise<string> {
+  const targetPath = getYtDlpPath();
+  if (fs.existsSync(targetPath)) {
+    await patchYtDlpYoutubeBug(targetPath);
+    return targetPath;
+  }
+
   if (ytDlpReadyPromise) return ytDlpReadyPromise;
 
   ytDlpReadyPromise = (async () => {
-    const legacyPath = '/tmp/yt-dlp';
-    if (fs.existsSync(YT_DLP_PATH)) {
-      return YT_DLP_PATH;
-    }
-    if (fs.existsSync(legacyPath)) {
-      fs.copyFileSync(legacyPath, YT_DLP_PATH);
-      fs.chmodSync(YT_DLP_PATH, 0o755);
-      return YT_DLP_PATH;
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    if (!IS_WINDOWS) {
+      const legacyPath = '/tmp/yt-dlp';
+      if (fs.existsSync(legacyPath)) {
+        fs.copyFileSync(legacyPath, targetPath);
+        fs.chmodSync(targetPath, 0o755);
+        await patchYtDlpYoutubeBug(targetPath);
+        return targetPath;
+      }
     }
 
-    const res = await fetch('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp');
+    const downloadAsset = IS_WINDOWS ? 'yt-dlp.exe' : 'yt-dlp';
+    const res = await fetch(`https://github.com/yt-dlp/yt-dlp/releases/latest/download/${downloadAsset}`);
     if (!res.ok || !res.body) {
-      throw new Error(`Không thể tải yt-dlp (${res.status})`);
+      throw new Error(`Không thể tải ${downloadAsset} (${res.status})`);
     }
-    const fileStream = fs.createWriteStream(YT_DLP_PATH);
+    const fileStream = fs.createWriteStream(targetPath);
     await pipeline(Readable.fromWeb(res.body as never), fileStream);
-    fs.chmodSync(YT_DLP_PATH, 0o755);
-    return YT_DLP_PATH;
+    if (!IS_WINDOWS) {
+      fs.chmodSync(targetPath, 0o755);
+      await patchYtDlpYoutubeBug(targetPath);
+    }
+    return targetPath;
   })().catch((err) => {
     ytDlpReadyPromise = null;
     throw err;
@@ -170,12 +250,12 @@ function detectPlatform(url: string): 'youtube' | 'tiktok' | 'facebook' | 'drive
   if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube';
   if (lower.includes('tiktok.com')) return 'tiktok';
   if (lower.includes('facebook.com') || lower.includes('fb.watch') || lower.includes('fb.com')) return 'facebook';
-  if (lower.includes('drive.google.com')) return 'drive';
+  if (lower.includes('drive.google.com') || lower.includes('drive.usercontent.google.com')) return 'drive';
   return 'other';
 }
 
 function extractDriveFileId(url: string): string | null {
-  const match = url.match(/(?:file\/d\/|open\?id=|uc\?id=|id=)([a-zA-Z0-9_-]{20,})/);
+  const match = url.match(/(?:file\/d\/|open\?id=|uc\?id=|id=)([a-zA-Z0-9_-]{15,})/);
   return match ? match[1] : null;
 }
 
@@ -220,11 +300,11 @@ async function downloadGoogleDriveFile(url: string, destPath: string): Promise<{
     throw new Error('Không tìm thấy ID file Google Drive hợp lệ');
   }
 
+  const browserUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   const downloadUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
   const res = await fetch(downloadUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    },
+    headers: { 'User-Agent': browserUa },
     redirect: 'follow'
   });
 
@@ -232,17 +312,46 @@ async function downloadGoogleDriveFile(url: string, destPath: string): Promise<{
     throw new Error(`Không thể tải từ Google Drive (HTTP ${res.status})`);
   }
 
+  if (res.url.includes('accounts.google.com') || res.status === 401 || res.status === 403) {
+    throw new Error('File Drive đang bị khóa riêng tư (cần bật quyền "Bất kỳ ai có liên kết")');
+  }
+
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/html')) {
+    const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    const cookieHeader = setCookies
+      .map((c) => c.split(';')[0])
+      .filter(Boolean)
+      .join('; ');
     const html = await res.text();
-    if (html.includes('accounts.google.com') || html.includes('ServiceLogin')) {
-      throw new Error('File Drive đang bị khóa riêng tư (cần bật quyền "Bất kỳ ai có liên kết")');
-    }
-    const confirmMatch = html.match(/confirm=([0-9A-Za-z_-]+)/);
-    const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/);
-    if (confirmMatch) {
-      const retryUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirmMatch[1])}${uuidMatch ? `&uuid=${encodeURIComponent(uuidMatch[1])}` : ''}`;
-      const retryRes = await fetch(retryUrl, { redirect: 'follow' });
+
+    // Parse full hidden inputs from Google Drive virus-scan confirmation form
+    const formMatch = html.match(/<form[^>]*id=["']download-form["'][^>]*action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i)
+      || html.match(/<form[^>]*action=["'](https:\/\/drive\.usercontent\.google\.com\/download[^"']*)["'][^>]*>([\s\S]*?)<\/form>/i);
+
+    if (formMatch) {
+      const actionUrl = formMatch[1].replace(/&amp;/g, '&');
+      const formBody = formMatch[2];
+      const params = new URLSearchParams();
+      const inputRx = /<input[^>]+type=["']hidden["'][^>]*>/gi;
+      let inp: RegExpExecArray | null;
+      while ((inp = inputRx.exec(formBody)) !== null) {
+        const tag = inp[0];
+        const nameM = tag.match(/name=["']([^"']+)["']/i);
+        const valM = tag.match(/value=["']([^"']*)["']/i);
+        if (nameM?.[1]) {
+          params.set(nameM[1], valM?.[1] ?? '');
+        }
+      }
+      if (!params.has('confirm')) params.set('confirm', 't');
+      const finalDlUrl = `${actionUrl}${actionUrl.includes('?') ? '&' : '?'}${params.toString()}`;
+      const retryRes = await fetch(finalDlUrl, {
+        headers: {
+          'User-Agent': browserUa,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {})
+        },
+        redirect: 'follow'
+      });
       if (!retryRes.ok || !retryRes.body) {
         throw new Error(`Không thể tải file lớn từ Drive (${retryRes.status})`);
       }
@@ -254,6 +363,36 @@ async function downloadGoogleDriveFile(url: string, destPath: string): Promise<{
       await pipeline(Readable.fromWeb(retryRes.body as never), out);
       const stats = fs.statSync(destPath);
       return { filePath: destPath, size: stats.size };
+    }
+
+    const confirmMatch = html.match(/confirm=([0-9A-Za-z_-]+)/) || html.match(/name="confirm"\s+value="([^"]+)"/);
+    const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/);
+    if (confirmMatch) {
+      const retryUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirmMatch[1])}${uuidMatch ? `&uuid=${encodeURIComponent(uuidMatch[1])}` : ''}`;
+      const retryRes = await fetch(retryUrl, {
+        headers: {
+          'User-Agent': browserUa,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {})
+        },
+        redirect: 'follow'
+      });
+      if (!retryRes.ok || !retryRes.body) {
+        throw new Error(`Không thể tải file lớn từ Drive (${retryRes.status})`);
+      }
+      const retryType = (retryRes.headers.get('content-type') || '').toLowerCase();
+      if (retryType.includes('text/html')) {
+        throw new Error('File Drive yêu cầu đăng nhập hoặc vượt quá giới hạn tải');
+      }
+      const out = fs.createWriteStream(destPath);
+      await pipeline(Readable.fromWeb(retryRes.body as never), out);
+      const stats = fs.statSync(destPath);
+      return { filePath: destPath, size: stats.size };
+    }
+    if (/quota exceeded|too many users have viewed or downloaded/i.test(html)) {
+      throw new Error('File Drive tạm thời vượt quá lượt tải cho phép của Google');
+    }
+    if (/Google Drive:\s*Sign-in|You need access|Request access|action="https:\/\/accounts\.google\.com/i.test(html)) {
+      throw new Error('File Drive đang bị khóa riêng tư (cần bật quyền "Bất kỳ ai có liên kết")');
     }
     throw new Error('Không thể tải file Drive (có thể link bị khóa quyền truy cập)');
   }
@@ -429,80 +568,139 @@ async function downloadWithYtDlp(opts: DownloadOptions, platform: string): Promi
   const safeName = sanitizeFileName(opts.baseFileName);
   const outputTemplate = resolveContainedPath(opts.destDir, `${safeName}.%(ext)s`);
 
-  const args: string[] = [
-    '-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
-    '--merge-output-format', 'mp4',
-    '--no-playlist',
-    '--no-warnings',
-    '--newline',
-    '--retries', '3',
-    '--fragment-retries', '3',
-    '--js-runtimes', `node:${process.execPath}`
-  ];
+  const hasCookies = Boolean(opts.cookiesPath && fs.existsSync(opts.cookiesPath));
+  const ffmpegBin = getFfmpegPath();
+  const denoBin = getDenoPath();
 
-  if (fs.existsSync(FFMPEG_PATH)) {
-    args.push('--ffmpeg-location', FFMPEG_PATH);
-  }
+  const runAttempt = (youtubeClientArg?: string, withRemoteEjs = false) =>
+    new Promise<void>((resolve, reject) => {
+      const args: string[] = [
+        '-f', 'bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b',
+        '--merge-output-format', 'mp4',
+        '--no-playlist',
+        '--no-warnings',
+        '--newline',
+        '--retries', '3',
+        '--fragment-retries', '3'
+      ];
+
+      if (denoBin) {
+        args.push('--js-runtimes', `deno:${denoBin}`);
+      } else {
+        args.push('--js-runtimes', `node:${process.execPath}`);
+      }
+
+      if (withRemoteEjs) {
+        args.push('--remote-components', 'ejs:github');
+      }
+
+      if (ffmpegBin) {
+        args.push('--ffmpeg-location', ffmpegBin);
+      }
+
+      if (platform === 'youtube') {
+        if (youtubeClientArg) {
+          args.push('--extractor-args', youtubeClientArg);
+        }
+      } else if (platform !== 'facebook') {
+        args.push(
+          '--user-agent',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        );
+      }
+
+      if (hasCookies && opts.cookiesPath) {
+        args.push('--cookies', opts.cookiesPath);
+      }
+
+      args.push('-o', outputTemplate, opts.url);
+
+      const child = spawn(ytDlpBin, args, { shell: false, windowsHide: true });
+      if (opts.onProcess) opts.onProcess(child);
+
+      let stderrBuf = '';
+      const parseProgress = (chunk: string) => {
+        const lines = chunk.split(/\r?\n/);
+        for (const line of lines) {
+          const m = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
+          if (m && opts.onProgress) {
+            const pct = Math.min(99, Math.max(0, Math.round(parseFloat(m[1]))));
+            opts.onProgress(pct);
+          }
+        }
+      };
+
+      child.stdout.on('data', (data: Buffer) => parseProgress(data.toString()));
+      child.stderr.on('data', (data: Buffer) => {
+        const text = data.toString();
+        stderrBuf += text;
+        parseProgress(text);
+      });
+
+      child.on('error', (err) => reject(err));
+      child.on('close', (code) => {
+        if (code === 0) {
+          resolve();
+        } else {
+          const errLine = stderrBuf
+            .split(/\r?\n/)
+            .filter((l) => l.includes('ERROR:'))
+            .pop();
+          const rawMsg = errLine ? errLine.replace(/^ERROR:\s*/, '').trim() : `Mã lỗi ${code}`;
+          reject(new Error(rawMsg));
+        }
+      });
+    });
+
+  const formatYtDlpError = (rawMsg: string): Error => {
+    let friendly = rawMsg;
+    if (/not a bot|sign in|login|cookies|private/i.test(rawMsg)) {
+      friendly = 'Cần nạp Cookies mới hoặc hợp lệ (YouTube/FB yêu cầu xác minh hoặc riêng tư)';
+    } else if (/unavailable|removed|deleted|not found/i.test(rawMsg)) {
+      friendly = 'Video không tồn tại hoặc đã bị xóa';
+    } else if (/no video found/i.test(rawMsg)) {
+      friendly = 'Không tìm thấy video công khai (thử nạp Cookies nếu video hạn chế)';
+    }
+    return new Error(friendly);
+  };
 
   if (platform === 'youtube') {
-    args.push('--extractor-args', 'youtube:player_client=ios,android,web');
-  } else if (platform !== 'facebook') {
-    args.push(
-      '--user-agent',
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    );
-  }
+    const clientAttempts: Array<{ client?: string; ejs?: boolean }> = hasCookies
+      ? [
+          { client: 'youtube:player_client=web,web_safari,mweb,tv', ejs: Boolean(denoBin) },
+          { client: 'youtube:player_client=web_safari,mweb,tv', ejs: true },
+          { client: undefined, ejs: true }
+        ]
+      : [
+          { client: 'youtube:player_client=tv,web_safari,ios,android', ejs: false },
+          { client: 'youtube:player_client=android,ios,mweb', ejs: true },
+          { client: undefined, ejs: true }
+        ];
 
-  if (opts.cookiesPath && fs.existsSync(opts.cookiesPath)) {
-    args.push('--cookies', opts.cookiesPath);
-  }
-
-  args.push('-o', outputTemplate, opts.url);
-
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(ytDlpBin, args, { shell: false });
-    if (opts.onProcess) opts.onProcess(child);
-
-    let stderrBuf = '';
-    const parseProgress = (chunk: string) => {
-      const lines = chunk.split(/\r?\n/);
-      for (const line of lines) {
-        const m = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%/);
-        if (m && opts.onProgress) {
-          const pct = Math.min(99, Math.max(0, Math.round(parseFloat(m[1]))));
-          opts.onProgress(pct);
+    let lastErr: Error | null = null;
+    for (const attempt of clientAttempts) {
+      try {
+        await runAttempt(attempt.client, Boolean(attempt.ejs));
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        if (/unavailable|removed|deleted/i.test(lastErr.message)) {
+          throw formatYtDlpError(lastErr.message);
         }
       }
-    };
-
-    child.stdout.on('data', (data: Buffer) => parseProgress(data.toString()));
-    child.stderr.on('data', (data: Buffer) => {
-      const text = data.toString();
-      stderrBuf += text;
-      parseProgress(text);
-    });
-
-    child.on('error', (err) => reject(err));
-    child.on('close', (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        const errLine = stderrBuf
-          .split(/\r?\n/)
-          .filter((l) => l.includes('ERROR:'))
-          .pop();
-        let friendly = errLine ? errLine.replace(/^ERROR:\s*/, '').trim() : `Mã lỗi ${code}`;
-        if (/not a bot|sign in|login|cookies|private/i.test(friendly)) {
-          friendly = 'Cần nạp Cookies (YouTube/FB yêu cầu xác minh hoặc riêng tư)';
-        } else if (/unavailable|removed|deleted|not found/i.test(friendly)) {
-          friendly = 'Video không tồn tại hoặc đã bị xóa';
-        } else if (/no video found/i.test(friendly)) {
-          friendly = 'Không tìm thấy video công khai (thử nạp Cookies nếu video hạn chế)';
-        }
-        reject(new Error(friendly));
-      }
-    });
-  });
+    }
+    if (lastErr) {
+      throw formatYtDlpError(lastErr.message);
+    }
+  } else {
+    try {
+      await runAttempt();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw formatYtDlpError(msg);
+    }
+  }
 
   const expectedMp4 = resolveContainedPath(opts.destDir, `${safeName}.mp4`);
   if (fs.existsSync(expectedMp4)) {
@@ -588,6 +786,10 @@ interface BatchJob {
   jobDir: string;
   cookiesPath?: string;
   rangeLabel: string;
+  outputMode: 'zip' | 'folder' | 'both';
+  outputDir?: string;
+  zipPath?: string;
+  zipSize?: number;
   createdAt: number;
   status: 'running' | 'completed' | 'cancelled';
   cancelled: boolean;
@@ -605,7 +807,41 @@ setInterval(() => {
       batchJobs.delete(jobId);
     }
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
+
+async function buildBatchZipArchive(job: BatchJob): Promise<void> {
+  const doneItems = job.items.filter((it) => it.status === 'done' && it.filePath && fs.existsSync(it.filePath));
+  if (doneItems.length === 0) return;
+
+  const zipName = `Video_Dong_Bo_STT_${job.rangeLabel}.zip`;
+  const targetDir =
+    job.outputDir && fs.existsSync(job.outputDir) && (job.outputMode === 'both' || job.outputMode === 'zip')
+      ? job.outputDir
+      : job.jobDir;
+  const targetZipPath = resolveContainedPath(targetDir, zipName);
+
+  await new Promise<void>((resolve, reject) => {
+    const out = fs.createWriteStream(targetZipPath);
+    const archive = new ZipArchive({ zlib: { level: 0 } });
+
+    out.on('close', () => resolve());
+    out.on('error', (err) => reject(err));
+    archive.on('error', (err: Error) => reject(err));
+
+    archive.pipe(out);
+    for (const item of doneItems) {
+      if (item.filePath && item.fileName) {
+        archive.file(item.filePath, { name: item.fileName });
+      }
+    }
+    archive.finalize();
+  });
+
+  if (fs.existsSync(targetZipPath)) {
+    job.zipPath = targetZipPath;
+    job.zipSize = fs.statSync(targetZipPath).size;
+  }
+}
 
 async function runBatchJob(job: BatchJob): Promise<void> {
   const CONCURRENCY = 2;
@@ -649,12 +885,23 @@ async function runBatchJob(job: BatchJob): Promise<void> {
           break;
         }
 
+        let finalPath = result.filePath;
+        const baseName = path.basename(result.filePath);
+
+        if ((job.outputMode === 'folder' || job.outputMode === 'both') && job.outputDir && fs.existsSync(job.outputDir)) {
+          const destTarget = resolveContainedPath(job.outputDir, baseName);
+          if (path.resolve(result.filePath) !== path.resolve(destTarget)) {
+            fs.copyFileSync(result.filePath, destTarget);
+          }
+          finalPath = destTarget;
+        }
+
         item.status = 'done';
         item.progress = 100;
-        item.filePath = result.filePath;
-        item.fileName = path.basename(result.filePath);
+        item.filePath = finalPath;
+        item.fileName = baseName;
         item.fileSize = result.size;
-        item.message = 'Đã tải & đổi tên xong';
+        item.message = job.outputMode === 'folder' ? 'Đã lưu vào thư mục' : 'Đã tải & đổi tên xong';
       } catch (err) {
         if (currentProc) job.activeProcs.delete(currentProc);
         item.status = 'error';
@@ -665,6 +912,14 @@ async function runBatchJob(job: BatchJob): Promise<void> {
   }
 
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, queue.length)) }, () => worker()));
+
+  if (!job.cancelled && (job.outputMode === 'zip' || job.outputMode === 'both')) {
+    try {
+      await buildBatchZipArchive(job);
+    } catch (zipErr) {
+      console.error('Failed to pre-build ZIP archive:', zipErr);
+    }
+  }
 
   if (job.cancelled) {
     job.status = 'cancelled';
@@ -700,20 +955,90 @@ async function checkSingleLink(
     if (!id) {
       return { ok: false, message: 'Sai định dạng link Drive' };
     }
+
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    };
+
+    // Fast direct download probe (Range 0-0 avoids pulling video body)
+    try {
+      const dlController = new AbortController();
+      const dlTimer = setTimeout(() => dlController.abort(), 7000);
+      const dlRes = await fetch(
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`,
+        {
+          method: 'GET',
+          headers: { ...headers, Range: 'bytes=0-0' },
+          redirect: 'follow',
+          signal: dlController.signal
+        }
+      );
+      clearTimeout(dlTimer);
+      const dlType = (dlRes.headers.get('content-type') || '').toLowerCase();
+      if (dlRes.url.includes('accounts.google.com') || dlRes.status === 401 || dlRes.status === 403) {
+        await dlRes.body?.cancel().catch(() => undefined);
+        return { ok: false, message: 'Drive bị khóa riêng tư (chưa mở quyền xem)' };
+      }
+      if ((dlRes.status === 200 || dlRes.status === 206) && !dlType.includes('text/html')) {
+        await dlRes.body?.cancel().catch(() => undefined);
+        return { ok: true, message: 'Drive công khai (OK)' };
+      }
+      if (dlType.includes('text/html') && dlRes.ok) {
+        const dlHtml = await dlRes.text();
+        if (/id="download-form"|confirm=[0-9A-Za-z_-]+|name="confirm"/.test(dlHtml)) {
+          return { ok: true, message: 'Drive công khai (OK)' };
+        }
+        if (/quota exceeded|too many users have viewed or downloaded/i.test(dlHtml)) {
+          return { ok: false, message: 'Drive vượt quá lượt tải giới hạn của Google' };
+        }
+      } else {
+        await dlRes.body?.cancel().catch(() => undefined);
+      }
+    } catch {
+      // Fall through to viewer check
+    }
+
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(`https://drive.google.com/file/d/${encodeURIComponent(id)}/view`, {
         method: 'GET',
+        headers,
         redirect: 'follow',
         signal: controller.signal
       });
       clearTimeout(timer);
-      const text = await res.text();
-      if (text.includes('ServiceLogin') || text.includes('You need access') || text.includes('Request access')) {
+
+      if (res.url.includes('accounts.google.com') || res.status === 401 || res.status === 403) {
         return { ok: false, message: 'Drive bị khóa riêng tư (chưa mở quyền xem)' };
       }
-      return { ok: true, message: 'Drive công khai (OK)' };
+      if (res.status === 404 || res.status === 410) {
+        return { ok: false, message: 'File Drive không tồn tại hoặc đã bị xóa' };
+      }
+
+      const text = await res.text();
+      const ogTitleMatch =
+        text.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+        text.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+      const ogTitle = ogTitleMatch ? ogTitleMatch[1].trim() : '';
+      const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const pageTitle = titleMatch ? titleMatch[1].trim() : '';
+
+      if (/Google Drive:\s*Sign-in|Access denied|You need access|Request access|Bạn cần có quyền truy cập|Yêu cầu quyền truy cập/i.test(pageTitle)) {
+        return { ok: false, message: 'Drive bị khóa riêng tư (chưa mở quyền xem)' };
+      }
+      if (!ogTitle && /You need access|Request access|Bạn cần có quyền truy cập|Yêu cầu quyền truy cập|"accessDenied"/i.test(text)) {
+        return { ok: false, message: 'Drive bị khóa riêng tư (chưa mở quyền xem)' };
+      }
+      if (/Sorry, the file you have requested does not exist|Tệp bạn yêu cầu không tồn tại/i.test(text)) {
+        return { ok: false, message: 'File Drive không tồn tại hoặc đã bị xóa' };
+      }
+      if (ogTitle) {
+        return { ok: true, message: 'Drive công khai (OK)', title: ogTitle };
+      }
+      return res.ok
+        ? { ok: true, message: 'Drive công khai (OK)' }
+        : { ok: false, message: `Lỗi Drive (HTTP ${res.status})` };
     } catch {
       return { ok: true, message: 'Drive hợp lệ' };
     }
@@ -810,12 +1135,13 @@ async function checkSingleLink(
 
   try {
     const ytDlpBin = await ensureYtDlp();
+    const denoBin = getDenoPath();
     const args: string[] = [
       '--dump-single-json',
       '--no-download',
       '--no-playlist',
       '--no-warnings',
-      '--js-runtimes', `node:${process.execPath}`
+      '--js-runtimes', denoBin ? `deno:${denoBin}` : `node:${process.execPath}`
     ];
     if (cookiesPath && fs.existsSync(cookiesPath)) {
       args.push('--cookies', cookiesPath);
@@ -882,7 +1208,20 @@ async function checkSingleLink(
 
 // --- Express App Setup ---
 
-async function startServer() {
+export interface ServerStartOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  binDir?: string;
+  isProd?: boolean;
+}
+
+export async function startServer(options: ServerStartOptions = {}) {
+  if (options.binDir) {
+    customBinDir = path.resolve(options.binDir);
+    fs.mkdirSync(customBinDir, { recursive: true });
+  }
+
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
@@ -908,7 +1247,7 @@ async function startServer() {
   ensureYtDlp().catch((err) => console.warn('yt-dlp pre-warm notice:', err));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, mode: 'node' });
+    res.json({ ok: true, mode: 'node', platform: process.platform });
   });
 
   // 1. Google Sheets CSV Proxy
@@ -995,6 +1334,7 @@ async function startServer() {
     const url = String(req.body?.url || '').trim();
     const filename = sanitizeFileName(String(req.body?.filename || 'video'));
     const cookiesText = typeof req.body?.cookiesText === 'string' ? req.body.cookiesText.trim() : '';
+    const rawOutputDir = typeof req.body?.outputDir === 'string' ? req.body.outputDir.trim() : '';
 
     if (!url) {
       res.status(400).json({ error: 'Thiếu link video' });
@@ -1020,6 +1360,17 @@ async function startServer() {
 
       const ext = path.extname(result.filePath) || '.mp4';
       const downloadName = `${filename}${ext}`;
+
+      if (rawOutputDir && req.body?.saveToFolder === true) {
+        const resolvedOut = path.resolve(rawOutputDir);
+        fs.mkdirSync(resolvedOut, { recursive: true });
+        const destTarget = resolveContainedPath(resolvedOut, downloadName);
+        fs.copyFileSync(result.filePath, destTarget);
+        fs.rmSync(workDir, { recursive: true, force: true });
+        res.json({ ok: true, savedPath: destTarget, fileName: downloadName, size: result.size });
+        return;
+      }
+
       const encodedName = encodeURIComponent(downloadName);
 
       res.setHeader('Content-Type', 'video/mp4');
@@ -1047,10 +1398,20 @@ async function startServer() {
       const rangeFrom = Number(req.body?.rangeFrom || 1);
       const rangeTo = Number(req.body?.rangeTo || rawItems.length);
       const cookiesText = typeof req.body?.cookiesText === 'string' ? req.body.cookiesText.trim() : '';
+      const rawMode = String(req.body?.outputMode || 'zip');
+      const outputMode: 'zip' | 'folder' | 'both' =
+        rawMode === 'folder' || rawMode === 'both' ? rawMode : 'zip';
+      const rawOutputDir = typeof req.body?.outputDir === 'string' ? req.body.outputDir.trim() : '';
 
       if (rawItems.length === 0) {
         res.status(400).json({ error: 'Danh sách video trống' });
         return;
+      }
+
+      let resolvedOutputDir: string | undefined;
+      if ((outputMode === 'folder' || outputMode === 'both') && rawOutputDir) {
+        resolvedOutputDir = path.resolve(rawOutputDir);
+        fs.mkdirSync(resolvedOutputDir, { recursive: true });
       }
 
       const jobId = crypto.randomUUID();
@@ -1083,6 +1444,8 @@ async function startServer() {
         jobDir,
         cookiesPath,
         rangeLabel: `${rangeFrom}_den_${rangeTo}`,
+        outputMode: resolvedOutputDir ? outputMode : 'zip',
+        outputDir: resolvedOutputDir,
         createdAt: Date.now(),
         status: 'running',
         cancelled: false,
@@ -1134,7 +1497,10 @@ async function startServer() {
       total,
       completed,
       failed,
-      zipReady: job.status === 'completed' && completed > 0,
+      zipReady: job.status === 'completed' && completed > 0 && (job.outputMode === 'zip' || job.outputMode === 'both'),
+      zipSize: job.zipSize,
+      outputMode: job.outputMode,
+      outputDir: job.outputDir,
       items: job.items.map((it) => ({
         id: it.id,
         name: it.name,
@@ -1169,8 +1535,8 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // 7. Download Single ZIP Archive Containing All Renamed Videos
-  app.get('/api/batch/:jobId/zip', (req: Request, res: Response) => {
+  // 7. Download Single ZIP Archive Containing All Renamed Videos (Pre-built on disk with Content-Length)
+  app.get('/api/batch/:jobId/zip', async (req: Request, res: Response) => {
     req.setTimeout(0);
     res.setTimeout(0);
 
@@ -1191,7 +1557,25 @@ async function startServer() {
       return;
     }
 
+    try {
+      if (!job.zipPath || !fs.existsSync(job.zipPath)) {
+        await buildBatchZipArchive(job);
+      }
+    } catch (zipErr) {
+      console.error('On-demand ZIP build error:', zipErr);
+    }
+
     const zipName = `Video_Dong_Bo_STT_${job.rangeLabel}.zip`;
+    if (job.zipPath && fs.existsSync(job.zipPath)) {
+      const size = fs.statSync(job.zipPath).size;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Length', String(size));
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Disposition', `attachment; filename="${zipName}"; filename*=UTF-8''${encodeURIComponent(zipName)}`);
+      fs.createReadStream(job.zipPath).pipe(res);
+      return;
+    }
+
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${zipName}"; filename*=UTF-8''${encodeURIComponent(zipName)}`);
 
@@ -1224,13 +1608,108 @@ async function startServer() {
       res.status(404).json({ error: 'Không tìm thấy file video' });
       return;
     }
+    const stat = fs.statSync(item.filePath);
     const fileName = item.fileName || `${item.name}.mp4`;
     res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Length', String(stat.size));
     res.setHeader('Content-Disposition', `attachment; filename="video.mp4"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
     fs.createReadStream(item.filePath).pipe(res);
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
+  // 9. Windows PC Installer Info & Direct Download Bundle
+  app.get('/api/pc-info', (_req: Request, res: Response) => {
+    const releaseDir = path.resolve(__dirname, 'release');
+    let exeName = '';
+    let exeSize = 0;
+    if (fs.existsSync(releaseDir)) {
+      const files = fs.readdirSync(releaseDir);
+      const found = files.find((f) => f.toLowerCase().endsWith('.exe'));
+      if (found) {
+        const full = path.resolve(releaseDir, found);
+        exeName = found;
+        exeSize = fs.statSync(full).size;
+      }
+    }
+    res.json({ hasBuiltExe: Boolean(exeName), exeName, exeSize });
+  });
+
+  app.get('/api/download-pc', (req: Request, res: Response) => {
+    const mode = String(req.query?.mode || 'bundle');
+    const releaseDir = path.resolve(__dirname, 'release');
+
+    if (mode === 'exe' && fs.existsSync(releaseDir)) {
+      const files = fs.readdirSync(releaseDir);
+      const found = files.find((f) => f.toLowerCase().endsWith('.exe'));
+      if (found) {
+        const exePath = path.resolve(releaseDir, found);
+        const stat = fs.statSync(exePath);
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Length', String(stat.size));
+        res.setHeader('Content-Disposition', `attachment; filename="${found}"; filename*=UTF-8''${encodeURIComponent(found)}`);
+        fs.createReadStream(exePath).pipe(res);
+        return;
+      }
+      res.status(404).json({ error: 'Chưa có file .exe dựng sẵn trên máy chủ này.' });
+      return;
+    }
+
+    const zipName = 'VideoStudio_Conten_Windows_PC.zip';
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${zipName}"; filename*=UTF-8''${encodeURIComponent(zipName)}`);
+
+    const archive = new ZipArchive({ zlib: { level: 6 } });
+    archive.on('error', (err: Error) => {
+      console.error('PC bundle archiver error:', err);
+      if (!res.headersSent) res.status(500).end();
+    });
+    archive.pipe(res);
+
+    const rootDir = __dirname;
+    const includeFiles = [
+      'package.json',
+      'tsconfig.json',
+      'vite.config.ts',
+      'index.html',
+      'server.ts',
+      '.npmrc',
+      '.gitignore',
+      'Build_Windows_EXE.bat',
+      'README.md'
+    ];
+    for (const rel of includeFiles) {
+      const full = path.resolve(rootDir, rel);
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+        archive.file(full, { name: `VideoStudio_Conten/${rel}` });
+      }
+    }
+
+    const walkAndAddDir = (dirRel: string, ignoreSegments: string[]) => {
+      const absBase = path.resolve(rootDir, dirRel);
+      if (!fs.existsSync(absBase)) return;
+      const walk = (currAbs: string, currRel: string) => {
+        for (const entry of fs.readdirSync(currAbs, { withFileTypes: true })) {
+          const nextRel = `${currRel}/${entry.name}`;
+          if (ignoreSegments.some((ig) => nextRel === ig || nextRel.includes(`/${ig}`) || entry.name === ig)) {
+            continue;
+          }
+          const nextAbs = path.resolve(currAbs, entry.name);
+          if (entry.isDirectory()) {
+            walk(nextAbs, nextRel);
+          } else if (entry.isFile()) {
+            archive.file(nextAbs, { name: `VideoStudio_Conten/${nextRel}` });
+          }
+        }
+      };
+      walk(absBase, dirRel);
+    };
+
+    walkAndAddDir('src', ['aistudio']);
+    walkAndAddDir('desktop', ['node_modules', 'dist-web', 'dist-server', 'bin', 'icon.ico']);
+    walkAndAddDir('scripts', []);
+    archive.finalize();
+  });
+
+  const isProd = options.isProd ?? process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1239,19 +1718,29 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = options.distDir ? path.resolve(options.distDir) : path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VideoSync Studio server running at http://localhost:${PORT}`);
+  const listenPort = options.port ?? DEFAULT_PORT;
+  const listenHost = options.host ?? '0.0.0.0';
+
+  return await new Promise<{ app: express.Express; server: ReturnType<express.Express['listen']>; port: number }>((resolve) => {
+    const httpServer = app.listen(listenPort, listenHost, () => {
+      const addr = httpServer.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : listenPort;
+      console.log(`VideoStudio & Conten server running at http://${listenHost}:${boundPort}`);
+      resolve({ app, server: httpServer, port: boundPort });
+    });
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (process.env.VIDEOSTUDIO_EMBEDDED !== '1') {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

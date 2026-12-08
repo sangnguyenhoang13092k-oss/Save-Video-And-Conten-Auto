@@ -19,6 +19,8 @@ export type SyncStatusType = 'connecting' | 'saved' | 'saving' | 'error';
 
 export type BatchItemRunStatus = 'queued' | 'downloading' | 'done' | 'error' | 'skipped';
 
+export type DesktopOutputMode = 'zip' | 'folder' | 'both';
+
 export interface BatchItemState {
   id: number;
   name: string;
@@ -39,5 +41,31 @@ export interface BatchJobStatus {
   completed: number;
   failed: number;
   zipReady: boolean;
+  zipSize?: number;
+  outputMode?: DesktopOutputMode;
+  outputDir?: string;
   items: BatchItemState[];
+}
+
+export interface DesktopConfigResponse {
+  isDesktop: boolean;
+  outputDir: string;
+  outputMode: DesktopOutputMode;
+  cookiesText: string;
+}
+
+export interface DesktopBridge {
+  isDesktop: boolean;
+  getConfig: () => Promise<DesktopConfigResponse>;
+  pickOutputFolder: () => Promise<{ canceled: boolean; outputDir: string }>;
+  setOutputMode: (mode: DesktopOutputMode) => Promise<{ outputMode: DesktopOutputMode }>;
+  openFolder: (targetPath?: string) => Promise<{ ok: boolean }>;
+  saveCookies: (cookiesText: string) => Promise<{ ok: boolean }>;
+  openCookieLogin: (platform: 'youtube' | 'facebook') => Promise<{ cookiesText: string; count: number }>;
+}
+
+declare global {
+  interface Window {
+    videoStudioDesktop?: DesktopBridge;
+  }
 }

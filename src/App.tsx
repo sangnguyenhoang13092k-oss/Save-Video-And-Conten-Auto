@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
+import heroBannerImg from './assets/images/hero_cobalt_facets_1796549541370.jpg';
 import {
   AlertTriangle,
   Check,
@@ -12,7 +13,9 @@ import {
   Facebook,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   HardDrive,
+  Laptop,
   Link as LinkIcon,
   Loader2,
   Plus,
@@ -39,10 +42,11 @@ import {
   padNumber,
   parseSheetRows
 } from './lib/parser';
-import type { BatchItemState, BatchJobStatus, SyncStatusType, VideoItem } from './types';
+import type { BatchItemState, BatchJobStatus, DesktopOutputMode, SyncStatusType, VideoItem } from './types';
 import { PostComposer } from './components/PostComposer';
 import { CookiesModal } from './components/CookiesModal';
 import { FirebaseHelpModal } from './components/FirebaseHelpModal';
+import { PcDownloadModal } from './components/PcDownloadModal';
 
 type FilterKind = 'all' | 'social' | 'youtube' | 'tiktok' | 'facebook' | 'drive' | 'error';
 
@@ -69,21 +73,58 @@ async function safeParseJson<T = Record<string, unknown>>(res: Response): Promis
   }
 }
 
+const SESSION_STORAGE_KEY = 'videostudio_session_v1';
+
+interface SessionSnapshot {
+  videoData?: VideoItem[];
+  fileName?: string;
+  sheetUrl?: string;
+  rangeFrom?: number;
+  rangeTo?: number;
+  hiddenIds?: number[];
+  filterStatus?: FilterKind;
+  searchTerm?: string;
+  viewMode?: 'download' | 'post';
+  postContents?: Record<number, string>;
+  batchJob?: BatchJobStatus | null;
+}
+
+function readSessionSnapshot(): SessionSnapshot {
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as SessionSnapshot) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
-  const [videoData, setVideoData] = useState<VideoItem[]>([]);
-  const [fileName, setFileName] = useState('');
-  const [sheetUrl, setSheetUrl] = useState('');
+  const initialSessionRef = useRef<SessionSnapshot | null>(null);
+  if (initialSessionRef.current === null) {
+    initialSessionRef.current = readSessionSnapshot();
+  }
+  const initSnap = initialSessionRef.current;
+
+  const [videoData, setVideoData] = useState<VideoItem[]>(() =>
+    Array.isArray(initSnap.videoData) ? initSnap.videoData : []
+  );
+  const [fileName, setFileName] = useState(() => (typeof initSnap.fileName === 'string' ? initSnap.fileName : ''));
+  const [sheetUrl, setSheetUrl] = useState(() => (typeof initSnap.sheetUrl === 'string' ? initSnap.sheetUrl : ''));
   const [isSheetLoading, setIsSheetLoading] = useState(false);
   const [error, setError] = useState('');
   const [checkSummary, setCheckSummary] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isChecking, setIsChecking] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(() => (typeof initSnap.searchTerm === 'string' ? initSnap.searchTerm : ''));
   const [activeTab, setActiveTab] = useState<'file' | 'sheet'>('file');
-  const [filterStatus, setFilterStatus] = useState<FilterKind>('all');
+  const [filterStatus, setFilterStatus] = useState<FilterKind>(() => initSnap.filterStatus || 'all');
 
-  const [rangeFrom, setRangeFrom] = useState(1);
-  const [rangeTo, setRangeTo] = useState(1);
-  const [hiddenIds, setHiddenIds] = useState<number[]>([]);
+  const [rangeFrom, setRangeFrom] = useState(() => (typeof initSnap.rangeFrom === 'number' ? initSnap.rangeFrom : 1));
+  const [rangeTo, setRangeTo] = useState(() => (typeof initSnap.rangeTo === 'number' ? initSnap.rangeTo : 1));
+  const [hiddenIds, setHiddenIds] = useState<number[]>(() =>
+    Array.isArray(initSnap.hiddenIds) ? initSnap.hiddenIds : []
+  );
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -96,8 +137,12 @@ export default function App() {
   const [manualLink, setManualLink] = useState('');
 
   const [toast, setToast] = useState('');
-  const [viewMode, setViewMode] = useState<'download' | 'post'>('download');
-  const [postContents, setPostContents] = useState<Record<number, string>>({});
+  const [viewMode, setViewMode] = useState<'download' | 'post'>(() =>
+    initSnap.viewMode === 'post' ? 'post' : 'download'
+  );
+  const [postContents, setPostContents] = useState<Record<number, string>>(() =>
+    initSnap.postContents && typeof initSnap.postContents === 'object' ? initSnap.postContents : {}
+  );
   const [templateKeywords, setTemplateKeywords] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('videostudio_template_keywords');
@@ -143,13 +188,27 @@ export default function App() {
     }
   });
   const [showCookiesModal, setShowCookiesModal] = useState(false);
+  const [showPcModal, setShowPcModal] = useState(false);
   const [needsCookiesHint, setNeedsCookiesHint] = useState(false);
   const [checkProgress, setCheckProgress] = useState<{ done: number; total: number } | null>(null);
   const [singleDownloadingId, setSingleDownloadingId] = useState<number | null>(null);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
-  const [batchJob, setBatchJob] = useState<BatchJobStatus | null>(null);
+  const [batchJob, setBatchJob] = useState<BatchJobStatus | null>(() => initSnap.batchJob || null);
   const [isStartingBatch, setIsStartingBatch] = useState(false);
   const autoZipDownloadedRef = useRef<string | null>(null);
+
+  // Desktop (.exe) mode state
+  const isDesktop = Boolean(typeof window !== 'undefined' && window.videoStudioDesktop?.isDesktop);
+  const [desktopOutputDir, setDesktopOutputDir] = useState('');
+  const [desktopOutputMode, setDesktopOutputMode] = useState<DesktopOutputMode>(() => {
+    try {
+      const saved = localStorage.getItem('videostudio_output_mode');
+      if (saved === 'zip' || saved === 'folder' || saved === 'both') return saved;
+    } catch {
+      // ignore
+    }
+    return 'folder';
+  });
 
   // Firebase sync state
   const [syncStatus, setSyncStatus] = useState<SyncStatusType>('connecting');
@@ -382,6 +441,49 @@ export default function App() {
     probeBackend();
   }, [probeBackend]);
 
+  // Hydrate Windows Desktop configuration (output folder, mode, saved cookies)
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.videoStudioDesktop : undefined;
+    if (!bridge?.isDesktop) return;
+    bridge
+      .getConfig()
+      .then((cfg) => {
+        if (cfg.outputDir) setDesktopOutputDir(cfg.outputDir);
+        if (cfg.outputMode) setDesktopOutputMode(cfg.outputMode);
+        if (cfg.cookiesText && !cookiesText) {
+          setCookiesText(cfg.cookiesText);
+          try {
+            localStorage.setItem('videosync_cookies_txt', cfg.cookiesText);
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // Keep active workspace intact when switching browser tabs / backgrounding
+  useEffect(() => {
+    try {
+      const snapshot: SessionSnapshot = {
+        videoData,
+        fileName,
+        sheetUrl,
+        rangeFrom,
+        rangeTo,
+        hiddenIds,
+        filterStatus,
+        searchTerm,
+        viewMode,
+        postContents,
+        batchJob
+      };
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage quota errors on very large sheets
+    }
+  }, [videoData, fileName, sheetUrl, rangeFrom, rangeTo, hiddenIds, filterStatus, searchTerm, viewMode, postContents, batchJob]);
+
   useEffect(() => {
     try {
       localStorage.setItem('videostudio_post_template', postTemplate);
@@ -400,13 +502,30 @@ export default function App() {
     };
   }, [postTemplate, templateKeywords, saveTemplateSettingsNow]);
 
-  // --- Authenticated Fetch Download (prevents __cookie_check.html interstitials) ---
+  // --- Reliable Streaming Download (direct anchor on local/desktop; authenticated fetch on remote proxy) ---
 
   const downloadBinaryViaFetch = useCallback(async (pathOrUrl: string, fallbackFileName: string) => {
+    const isAbsolute = /^https?:\/\//i.test(pathOrUrl);
+    const targetUrl = isAbsolute ? pathOrUrl : resolveApiUrl(pathOrUrl);
+    const isLocalOrigin =
+      isDesktop ||
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(targetUrl) ||
+      (typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
+
+    if (isLocalOrigin) {
+      const a = document.createElement('a');
+      a.href = targetUrl;
+      a.download = fallbackFileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
     try {
       setIsDownloadingZip(true);
-      const isAbsolute = /^https?:\/\//i.test(pathOrUrl);
-      const targetUrl = isAbsolute ? pathOrUrl : resolveApiUrl(pathOrUrl);
       const res = await fetch(targetUrl, {
         credentials: !isAbsolute && !apiBaseUrl ? 'include' : 'omit'
       });
@@ -441,13 +560,13 @@ export default function App() {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi tải file về máy.');
     } finally {
       setIsDownloadingZip(false);
     }
-  }, [apiBaseUrl, resolveApiUrl]);
+  }, [apiBaseUrl, isDesktop, resolveApiUrl]);
 
   // --- Filtered & Selected Items (Unselected/filtered-out rows are HIDDEN) ---
 
@@ -477,39 +596,68 @@ export default function App() {
     });
   }, [videoData, rangeFrom, rangeTo, hiddenSet, searchTerm, filterStatus]);
 
-  // --- Batch Download Polling ---
+  // --- Stable Batch Download Polling (resilient across browser tab switches) ---
+
+  const rangeBoundsRef = useRef({ from: rangeFrom, to: rangeTo });
+  rangeBoundsRef.current = { from: rangeFrom, to: rangeTo };
+
+  const activeBatchJobId = batchJob?.jobId;
+  const activeBatchStatus = batchJob?.status;
 
   useEffect(() => {
-    if (!batchJob || batchJob.status !== 'running' || batchJob.jobId.startsWith('browser-')) return;
+    if (!activeBatchJobId || activeBatchStatus !== 'running' || activeBatchJobId.startsWith('browser-')) return;
 
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    const pollOnce = async () => {
+      if (cancelled) return;
       try {
-        const res = await apiFetch(`/api/batch/${encodeURIComponent(batchJob.jobId)}/status`);
+        const res = await apiFetch(`/api/batch/${encodeURIComponent(activeBatchJobId)}/status`);
+        if (res.status === 404) {
+          setBatchJob((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
+          return;
+        }
         if (!res.ok) return;
         const data = await safeParseJson<BatchJobStatus>(res);
+        if (cancelled) return;
         setBatchJob(data);
 
         if (data.items.some((it) => /cookies|xác minh|riêng tư/i.test(it.message))) {
           setNeedsCookiesHint(true);
         }
 
-        if (data.status === 'completed' && data.zipReady && autoZipDownloadedRef.current !== data.jobId) {
+        if (data.status === 'completed' && autoZipDownloadedRef.current !== data.jobId) {
           autoZipDownloadedRef.current = data.jobId;
-          showToast(`Đã tải & đổi tên xong ${data.completed}/${data.total} video! Đang lưu file .ZIP...`);
-          downloadBinaryViaFetch(
-            `/api/batch/${encodeURIComponent(data.jobId)}/zip`,
-            `Video_Dong_Bo_STT_${rangeFrom}_den_${rangeTo}.zip`
-          );
-        } else if (data.status === 'completed' && data.completed === 0) {
-          showToast('Chưa có video nào tải thành công. Hãy kiểm tra lại link hoặc nạp Cookies.');
+          if (data.completed === 0) {
+            showToast('Chưa có video nào tải thành công. Hãy kiểm tra lại link hoặc nạp Cookies.');
+          } else if (data.outputMode === 'folder') {
+            showToast(`Đã tải & lưu xong ${data.completed}/${data.total} video vào thư mục!`);
+          } else if (data.zipReady) {
+            showToast(`Đã tải & đóng gói xong ${data.completed}/${data.total} video! Đang lưu file .ZIP...`);
+            downloadBinaryViaFetch(
+              `/api/batch/${encodeURIComponent(data.jobId)}/zip`,
+              `Video_Dong_Bo_STT_${rangeBoundsRef.current.from}_den_${rangeBoundsRef.current.to}.zip`
+            );
+          }
         }
       } catch {
         // ignore transient poll error
       }
-    }, 900);
+    };
 
-    return () => clearInterval(timer);
-  }, [batchJob, rangeFrom, rangeTo, apiFetch, downloadBinaryViaFetch, showToast]);
+    const timer = setInterval(pollOnce, 900);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeBatchJobId, activeBatchStatus, apiFetch, downloadBinaryViaFetch, showToast]);
 
   // --- Import Excel / Google Sheets ---
 
@@ -826,9 +974,12 @@ export default function App() {
               }
 
               if (item.platform === 'drive') {
-                const hasId = /(?:file\/d\/|open\?id=|uc\?id=|folders\/)([\w-]{15,})/.test(item.link);
+                if (item.link.includes('/folders/') || item.link.includes('folderview')) {
+                  return { id: item.id, ok: false, message: 'Lỗi: Link thư mục (không phải file)' };
+                }
+                const hasId = /(?:file\/d\/|open\?id=|uc\?id=|id=)([\w-]{15,})/.test(item.link);
                 return hasId
-                  ? { id: item.id, ok: true, message: 'Hợp lệ (Google Drive)' }
+                  ? { id: item.id, ok: true, message: 'Drive hợp lệ (OK)' }
                   : { id: item.id, ok: false, message: 'Thiếu ID tệp Google Drive' };
               }
 
@@ -936,13 +1087,17 @@ export default function App() {
     try {
       if (backendMode !== 'static') {
         try {
+          const saveDirectToFolder =
+            isDesktop && (desktopOutputMode === 'folder' || desktopOutputMode === 'both') && Boolean(desktopOutputDir);
           const res = await apiFetch('/api/download-single', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               url: item.link,
               filename: item.name,
-              cookiesText
+              cookiesText,
+              outputDir: saveDirectToFolder ? desktopOutputDir : undefined,
+              saveToFolder: saveDirectToFolder
             })
           });
 
@@ -953,6 +1108,15 @@ export default function App() {
           if (!res.ok) {
             const errData = await safeParseJson<{ error?: string }>(res).catch(() => ({ error: 'Không thể tải video' }));
             throw new Error(errData.error || 'Lỗi tải video');
+          }
+
+          if (saveDirectToFolder && cType.includes('application/json')) {
+            const savedInfo = await safeParseJson<{ ok?: boolean; fileName?: string }>(res);
+            setVideoData((prev) =>
+              prev.map((v) => (v.id === item.id ? { ...v, status: 'ok', message: 'Đã lưu vào thư mục' } : v))
+            );
+            showToast(`Đã lưu vào thư mục: ${savedInfo.fileName || `${item.name}.mp4`}`);
+            return;
           }
 
           const blob = await res.blob();
@@ -1131,7 +1295,9 @@ export default function App() {
               items: filteredData.map((i) => ({ id: i.id, name: i.name, link: i.link })),
               rangeFrom,
               rangeTo,
-              cookiesText
+              cookiesText,
+              outputMode: isDesktop ? desktopOutputMode : 'zip',
+              outputDir: isDesktop && desktopOutputDir ? desktopOutputDir : undefined
             })
           });
 
@@ -1270,6 +1436,12 @@ export default function App() {
         isOpen={showCookiesModal}
         onClose={() => setShowCookiesModal(false)}
         cookiesText={cookiesText}
+        isDesktop={isDesktop}
+        onDesktopCookieLogin={
+          isDesktop && window.videoStudioDesktop
+            ? (platform) => window.videoStudioDesktop!.openCookieLogin(platform)
+            : undefined
+        }
         onSaveCookies={(txt) => {
           setCookiesText(txt);
           try {
@@ -1278,6 +1450,7 @@ export default function App() {
           } catch {
             // ignore storage errors
           }
+          window.videoStudioDesktop?.saveCookies(txt).catch(() => undefined);
           if (txt) setNeedsCookiesHint(false);
           showToast(txt ? 'Đã lưu & áp dụng Cookies cho phiên tải video.' : 'Đã xóa Cookies.');
         }}
@@ -1289,11 +1462,18 @@ export default function App() {
         onRetry={connectFirestore}
       />
 
+      <PcDownloadModal
+        isOpen={showPcModal}
+        onClose={() => setShowPcModal(false)}
+        backendMode={backendMode}
+        resolveApiUrl={resolveApiUrl}
+      />
+
       {/* Top Bar Contract: 3 Clean Zones */}
-      <header className="bg-white/95 backdrop-blur-xs border-b border-slate-200/90 sticky top-0 z-30">
+      <header className="bg-white border-b border-slate-200/90 sticky top-0 z-30">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <span className="w-8 h-8 rounded-lg bg-blue-600 text-white inline-flex items-center justify-center shrink-0">
+            <span className="w-8 h-8 rounded-lg bg-blue-600 text-white inline-flex items-center justify-center shrink-0 shadow-xs">
               <Video className="w-4 h-4" />
             </span>
             <span className="font-display text-lg font-bold tracking-tight text-slate-900">
@@ -1337,7 +1517,7 @@ export default function App() {
                 }
               }}
               disabled={viewMode === 'download' && (filteredData.length === 0 || isStartingBatch || batchJob?.status === 'running')}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 shadow-xs transition-colors"
             >
               {batchJob?.status === 'running' ? (
                 <>
@@ -1357,14 +1537,24 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-[1400px] mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Page Heading & Quiet Metadata Line */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div className="space-y-1 max-w-2xl">
-            <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-slate-900 text-balance">
+      {/* Full-Width Cobalt Geometric Hero Banner */}
+      <section className="relative overflow-hidden bg-gradient-to-r from-[#081b4b] via-[#113ba8] to-[#1a5ce5] text-white">
+        <img
+          src={heroBannerImg}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-85 pointer-events-none select-none"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-r from-[#07153b]/92 via-[#0d2d80]/75 to-[#1751d0]/45"
+        />
+        <div className="relative z-10 max-w-[1400px] mx-auto px-4 sm:px-6 pt-7 pb-16 flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-2 max-w-2xl">
+            <h1 className="font-display text-2xl sm:text-[30px] font-bold tracking-tight text-white leading-tight text-balance">
               Chuẩn hóa tên, tải video trực tiếp &amp; soạn bài đăng hàng loạt
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-blue-100/90">
               <span>YouTube · TikTok · Facebook · Google Drive</span>
               <span aria-hidden="true">·</span>
               <span>Chỉ hiển thị &amp; kiểm tra mục đã lọc</span>
@@ -1373,12 +1563,12 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowFirebaseHelp(true)}
-                  className="text-amber-700 hover:underline font-medium"
+                  className="text-amber-300 hover:underline font-medium"
                 >
                   Cài đặt Cloud chưa kết nối ({firebaseErrorDetail || 'Xem hướng dẫn'})
                 </button>
               ) : (
-                <span className={syncStatus === 'saved' ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                <span className={syncStatus === 'saved' ? 'text-emerald-300 font-semibold' : 'text-blue-100'}>
                   {syncStatus === 'saved' && 'Đã lưu cài đặt mẫu bài'}
                   {syncStatus === 'saving' && 'Đang lưu cài đặt...'}
                   {syncStatus === 'connecting' && 'Đang tải cài đặt...'}
@@ -1387,29 +1577,49 @@ export default function App() {
             </div>
           </div>
 
-          {fileName && (
-            <div className="text-xs text-slate-600 flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-slate-200">
-              <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600" />
-              <span>Nguồn:</span>
-              <span className="font-semibold text-slate-800">{fileName}</span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {fileName && (
+              <div className="text-xs text-slate-700 flex items-center gap-2 bg-white/95 backdrop-blur-xs px-3.5 py-2 rounded-xl border border-white/60 shadow-xs shrink-0">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>Nguồn:</span>
+                <span className="font-semibold text-slate-900">{fileName}</span>
+              </div>
+            )}
+            {!isDesktop && (
+              <button
+                type="button"
+                onClick={() => setShowPcModal(true)}
+                className="px-3.5 py-2 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold rounded-xl border border-white/70 shadow-xs inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Laptop className="w-3.5 h-3.5 text-blue-600" />
+                <span>Tải bản PC (.EXE)</span>
+              </button>
+            )}
+          </div>
         </div>
+      </section>
 
-        {/* 4-Column Interactive Metric Filter Strip */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Thống kê nguồn video">
+      <main className="max-w-[1400px] mx-auto px-4 sm:px-6 pb-8 space-y-6">
+        {/* 4-Column Interactive Metric Filter Strip overlapping Hero Edge */}
+        <section className="relative z-20 -mt-10 grid grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Thống kê nguồn video">
           <button
             type="button"
             onClick={() => setFilterStatus('all')}
-            className={`text-left bg-white p-4 rounded-xl border transition-colors ${
-              filterStatus === 'all' ? 'border-blue-600 ring-1 ring-blue-600' : 'border-slate-200 hover:border-slate-300'
+            className={`text-left bg-white p-4 sm:p-5 rounded-2xl border shadow-xs transition-all ${
+              filterStatus === 'all'
+                ? 'border-blue-600 ring-2 ring-blue-500/20'
+                : 'border-slate-200/90 hover:border-slate-300'
             }`}
           >
             <div className="text-xs font-medium text-slate-500">Tổng dữ liệu đã nạp</div>
-            <div className="mt-1.5 flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-slate-900 tabular-nums">{videoData.length}</span>
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+              <span className="text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums leading-none">
+                {videoData.length}
+              </span>
               {isFilteredOut && (
-                <span className="text-xs font-medium text-blue-600 tabular-nums">Đang lọc: {filteredData.length}</span>
+                <span className="text-xs font-semibold text-blue-600 tabular-nums">
+                  Đang lọc: {filteredData.length}
+                </span>
               )}
             </div>
           </button>
@@ -1417,43 +1627,59 @@ export default function App() {
           <button
             type="button"
             onClick={() => setFilterStatus('social')}
-            className={`text-left bg-white p-4 rounded-xl border transition-colors ${
-              filterStatus === 'social' ? 'border-blue-600 ring-1 ring-blue-600' : 'border-slate-200 hover:border-slate-300'
+            className={`text-left bg-white p-4 sm:p-5 rounded-2xl border shadow-xs transition-all ${
+              filterStatus === 'social'
+                ? 'border-blue-600 ring-2 ring-blue-500/20'
+                : 'border-slate-200/90 hover:border-slate-300'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
               <span>YouTube · TikTok · Facebook</span>
-              <Youtube className="w-3.5 h-3.5 text-rose-500" />
+              <span className="inline-flex items-center gap-1 shrink-0">
+                <Youtube className="w-3.5 h-3.5 text-rose-500" />
+                <Video className="w-3.5 h-3.5 text-slate-800" />
+                <Facebook className="w-3.5 h-3.5 text-blue-600" />
+              </span>
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">{socialCount}</div>
+            <div className="mt-2 text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums leading-none">
+              {socialCount}
+            </div>
           </button>
 
           <button
             type="button"
             onClick={() => setFilterStatus('drive')}
-            className={`text-left bg-white p-4 rounded-xl border transition-colors ${
-              filterStatus === 'drive' ? 'border-blue-600 ring-1 ring-blue-600' : 'border-slate-200 hover:border-slate-300'
+            className={`text-left bg-white p-4 sm:p-5 rounded-2xl border shadow-xs transition-all ${
+              filterStatus === 'drive'
+                ? 'border-blue-600 ring-2 ring-blue-500/20'
+                : 'border-slate-200/90 hover:border-slate-300'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
               <span>Google Drive</span>
-              <HardDrive className="w-3.5 h-3.5 text-emerald-600" />
+              <HardDrive className="w-4 h-4 text-emerald-600 shrink-0" />
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-slate-900 tabular-nums">{driveCount}</div>
+            <div className="mt-2 text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums leading-none">
+              {driveCount}
+            </div>
           </button>
 
           <button
             type="button"
             onClick={() => setFilterStatus('error')}
-            className={`text-left bg-white p-4 rounded-xl border transition-colors ${
-              filterStatus === 'error' ? 'border-blue-600 ring-1 ring-blue-600' : 'border-slate-200 hover:border-slate-300'
+            className={`text-left bg-white p-4 sm:p-5 rounded-2xl border shadow-xs transition-all ${
+              filterStatus === 'error'
+                ? 'border-blue-600 ring-2 ring-blue-500/20'
+                : 'border-slate-200/90 hover:border-slate-300'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
               <span>Cảnh báo / Thiếu link</span>
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
             </div>
-            <div className="mt-1.5 text-2xl font-bold text-amber-600 tabular-nums">{errorCount}</div>
+            <div className="mt-2 text-2xl sm:text-[28px] font-bold text-amber-600 tabular-nums leading-none">
+              {errorCount}
+            </div>
           </button>
         </section>
 
@@ -1477,7 +1703,7 @@ export default function App() {
             {/* Left Sidebar: Import + Direct Batch Downloader */}
             <aside className="lg:col-span-4 space-y-5">
               {/* Source Import */}
-              <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
                 <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                   <button
                     type="button"
@@ -1551,7 +1777,7 @@ export default function App() {
                       type="button"
                       onClick={processGoogleSheets}
                       disabled={isSheetLoading}
-                      className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      className="w-full py-2.5 px-4 bg-gradient-to-r from-[#091224] via-[#0f1f3d] to-[#0d2d45] hover:from-[#12203b] hover:to-[#133b59] disabled:opacity-60 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap shadow-xs"
                     >
                       {isSheetLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LinkIcon className="w-4 h-4" />}
                       <span>{isSheetLoading ? 'Đang nạp bảng tính...' : 'Nạp Dữ Liệu Từ Sheets'}</span>
@@ -1563,7 +1789,7 @@ export default function App() {
                 )}
 
                 {error && (
-                  <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-start gap-2">
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-start gap-2">
                     <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>{error}</span>
                   </div>
@@ -1571,7 +1797,7 @@ export default function App() {
               </div>
 
               {/* Direct Batch Download Control Center */}
-              <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-display text-sm font-bold text-slate-900">
                     Lọc &amp; Tải Trực Tiếp
@@ -1640,6 +1866,69 @@ export default function App() {
                   </div>
                 )}
 
+                {isDesktop && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-700">Chế độ lưu trên Windows</span>
+                      <div className="inline-flex bg-slate-200/70 p-0.5 rounded-lg">
+                        {(
+                          [
+                            { id: 'folder', label: 'Thư mục' },
+                            { id: 'zip', label: 'File .ZIP' },
+                            { id: 'both', label: 'Cả hai' }
+                          ] as Array<{ id: DesktopOutputMode; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setDesktopOutputMode(opt.id);
+                              try {
+                                localStorage.setItem('videostudio_output_mode', opt.id);
+                              } catch {
+                                // ignore
+                              }
+                              window.videoStudioDesktop?.setOutputMode(opt.id).catch(() => undefined);
+                            }}
+                            className={`px-2 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                              desktopOutputMode === opt.id
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {(desktopOutputMode === 'folder' || desktopOutputMode === 'both') && (
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span
+                          className="font-mono text-[11px] text-slate-600 truncate flex-1 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200"
+                          title={desktopOutputDir || 'Chưa chọn thư mục'}
+                        >
+                          {desktopOutputDir || 'Downloads\\VideoStudio_Conten'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const picked = await window.videoStudioDesktop?.pickOutputFolder();
+                            if (picked && !picked.canceled && picked.outputDir) {
+                              setDesktopOutputDir(picked.outputDir);
+                              showToast(`Đã chọn thư mục lưu: ${picked.outputDir}`);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-semibold rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Chọn</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-2 py-2.5 border-y border-slate-100 text-xs">
                   <span className="font-medium text-slate-600">Lọc theo STT:</span>
                   <div className="flex items-center gap-1.5">
@@ -1699,31 +1988,45 @@ export default function App() {
                       />
                     </div>
 
-                    <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
                       <span>Thành công: {batchJob.completed} · Lỗi: {batchJob.failed}</span>
-                      {batchJob.status === 'running' ? (
-                        <button
-                          type="button"
-                          onClick={handleCancelBatch}
-                          className="text-red-600 hover:underline font-semibold"
-                        >
-                          Hủy tải
-                        </button>
-                      ) : batchJob.zipReady ? (
-                        <button
-                          type="button"
-                          disabled={isDownloadingZip}
-                          onClick={() =>
-                            downloadBinaryViaFetch(
-                              `/api/batch/${encodeURIComponent(batchJob.jobId)}/zip`,
-                              `Video_Dong_Bo_STT_${rangeFrom}_den_${rangeTo}.zip`
-                            )
-                          }
-                          className="text-blue-600 hover:underline font-semibold disabled:opacity-50"
-                        >
-                          {isDownloadingZip ? 'Đang tạo .ZIP...' : 'Tải lại file .ZIP'}
-                        </button>
-                      ) : null}
+                      <div className="flex items-center gap-3 shrink-0">
+                        {isDesktop && batchJob.status === 'completed' && batchJob.completed > 0 && desktopOutputDir && (batchJob.outputMode === 'folder' || batchJob.outputMode === 'both') && (
+                          <button
+                            type="button"
+                            onClick={() => window.videoStudioDesktop?.openFolder(batchJob.outputDir || desktopOutputDir)}
+                            className="text-emerald-700 hover:underline font-semibold inline-flex items-center gap-1"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>Mở thư mục</span>
+                          </button>
+                        )}
+                        {batchJob.status === 'running' ? (
+                          <button
+                            type="button"
+                            onClick={handleCancelBatch}
+                            className="text-red-600 hover:underline font-semibold"
+                          >
+                            Hủy tải
+                          </button>
+                        ) : batchJob.zipReady ? (
+                          <button
+                            type="button"
+                            disabled={isDownloadingZip}
+                            onClick={() =>
+                              downloadBinaryViaFetch(
+                                `/api/batch/${encodeURIComponent(batchJob.jobId)}/zip`,
+                                `Video_Dong_Bo_STT_${rangeFrom}_den_${rangeTo}.zip`
+                              )
+                            }
+                            className="text-blue-600 hover:underline font-semibold disabled:opacity-50"
+                          >
+                            {isDownloadingZip
+                              ? 'Đang tạo .ZIP...'
+                              : `Tải file .ZIP${batchJob.zipSize ? ` (${formatBytes(batchJob.zipSize)})` : ''}`}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1732,7 +2035,7 @@ export default function App() {
                   type="button"
                   onClick={handleStartBatchDownload}
                   disabled={filteredData.length === 0 || isStartingBatch || batchJob?.status === 'running'}
-                  className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-xs transition-colors"
                 >
                   {batchJob?.status === 'running' || isStartingBatch ? (
                     <>
@@ -1742,7 +2045,11 @@ export default function App() {
                   ) : (
                     <>
                       <Download className="w-4 h-4" />
-                      <span className="tabular-nums">Tải Danh Sách Đã Lọc ({filteredData.length} · .ZIP)</span>
+                      <span className="tabular-nums">
+                        {isDesktop && desktopOutputMode === 'folder'
+                          ? `Tải & Lưu Thư Mục (${filteredData.length})`
+                          : `Tải Danh Sách Đã Lọc (${filteredData.length} · .ZIP)`}
+                      </span>
                     </>
                   )}
                 </button>
@@ -1752,7 +2059,7 @@ export default function App() {
                     type="button"
                     onClick={handleSwitchToPostMode}
                     disabled={filteredData.length === 0}
-                    className="py-2 px-3 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    className="py-2 px-3 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <FileText className="w-3.5 h-3.5 text-blue-600" />
                     <span>Bài Đăng FB ({filteredData.length})</span>
@@ -1761,7 +2068,7 @@ export default function App() {
                     type="button"
                     onClick={exportCleanExcel}
                     disabled={filteredData.length === 0}
-                    className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-45 text-slate-700 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    className="py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-45 text-slate-700 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                     <span>Xuất Excel</span>
@@ -1781,9 +2088,9 @@ export default function App() {
             </aside>
 
             {/* Right Column: High-Density Filtered Download Table */}
-            <section className="lg:col-span-8 bg-white rounded-xl border border-slate-200 flex flex-col min-h-[640px] max-h-[780px] overflow-hidden">
+            <section className="lg:col-span-8 bg-white rounded-2xl border border-slate-200/90 shadow-xs flex flex-col min-h-[640px] max-h-[780px] overflow-hidden">
               {/* Table Toolbar */}
-              <div className="p-4 border-b border-slate-200 space-y-3 bg-white">
+              <div className="p-4 sm:px-5 border-b border-slate-200 space-y-3 bg-white">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="relative flex-1 min-w-[200px] max-w-xs">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1822,6 +2129,11 @@ export default function App() {
                           setBatchJob(null);
                           setCheckSummary(null);
                           setError('');
+                          try {
+                            sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                          } catch {
+                            // ignore
+                          }
                         }}
                         className="px-3 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                       >
@@ -1860,7 +2172,7 @@ export default function App() {
                 {/* Segmented Platform / Status Filter Controls */}
                 {videoData.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    <div className="flex flex-wrap items-center gap-1">
                       {(
                         [
                           { id: 'all', label: 'Tất cả' },
@@ -1875,10 +2187,10 @@ export default function App() {
                           key={tab.id}
                           type="button"
                           onClick={() => setFilterStatus(tab.id)}
-                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          className={`px-3 py-1.5 text-xs rounded-lg transition-colors whitespace-nowrap ${
                             filterStatus === tab.id
-                              ? 'bg-white text-slate-900 shadow-xs font-semibold'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? 'bg-slate-100 text-slate-900 font-semibold'
+                              : 'text-slate-600 font-medium hover:text-slate-900 hover:bg-slate-50'
                           }`}
                         >
                           {tab.label}

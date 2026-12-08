@@ -1,0 +1,65 @@
+{
+  "name": "videostudio-conten-desktop",
+  "version": "1.0.0",
+  "description": "VideoStudio & Conten — Tải video đa nền tảng, chuẩn hóa tên hàng loạt và soạn bài đăng Facebook",
+  "main": "main.mjs",
+  "type": "module",
+  "author": "VideoStudio & Conten",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.videostudio.conten.desktop",
+    "productName": "VideoStudio & Conten",
+    "directories": {
+      "output": "../release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "main.mjs",
+      "preload.mjs",
+      "dist-web/**/*",
+      "dist-server/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico",
+      "artifactName": "VideoStudio-Conten-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VideoStudio & Conten",
+      "uninstallDisplayName": "VideoStudio & Conten"
+    }
+  }
+}
